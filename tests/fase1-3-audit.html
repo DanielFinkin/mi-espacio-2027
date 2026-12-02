@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <title>Auditoría de Integración Fase 1.3 - Mi Espacio 2027</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0B0E14; color: #F8FAFC; padding: 2rem; }
+    h1 { color: #10B981; margin-bottom: 0.5rem; }
+    .subtitle { color: #94A3B8; margin-bottom: 1.5rem; font-size: 0.95rem; }
+    .status-running { color: #F59E0B; font-weight: bold; }
+    .status-done { color: #10B981; font-weight: bold; }
+    .status-error { color: #EF4444; font-weight: bold; }
+    table { width: 100%; border-collapse: collapse; margin-top: 1rem; background: #141820; border-radius: 8px; overflow: hidden; border: 1px solid #242C38; }
+    th, td { padding: 10px 14px; text-align: left; border-bottom: 1px solid #242C38; font-size: 0.9rem; }
+    th { background: #1A202C; color: #94A3B8; text-transform: uppercase; font-size: 0.75rem; letter-spacing: 0.05em; }
+    tr:last-child td { border-bottom: none; }
+    .badge-pass { background: rgba(16, 185, 129, 0.15); color: #10B981; padding: 2px 8px; border-radius: 9999px; font-weight: 600; font-size: 0.75rem; }
+    .badge-fail { background: rgba(239, 68, 68, 0.15); color: #EF4444; padding: 2px 8px; border-radius: 9999px; font-weight: 600; font-size: 0.75rem; }
+    pre { background: #141820; padding: 1rem; border-radius: 8px; border: 1px solid #242C38; color: #E2E8F0; overflow-x: auto; max-height: 300px; font-size: 0.85rem; }
+  </style>
+</head>
+<body>
+  <h1>Auditoría de Integración Fase 1.3: Presupuestos Mensuales</h1>
+  <div class="subtitle">Validación nativa en IndexedDB: Límites en céntimos enteros, separación liquidado/proyectado, alertas al 70%, 90% y 100%, exclusión de transferencias y navegación histórica</div>
+  <div id="status" class="status-running">Iniciando motor de pruebas en navegador...</div>
+
+  <table id="results-table">
+    <thead>
+      <tr>
+        <th style="width: 40px;">#</th>
+        <th>Prueba de Integración</th>
+        <th>Comportamiento Esperado</th>
+        <th>Evidencia Obtenida</th>
+        <th style="width: 90px; text-align: center;">Resultado</th>
+      </tr>
+    </thead>
+    <tbody id="results-body"></tbody>
+  </table>
+
+  <h3 style="margin-top: 2rem; color: #94A3B8;">Registro de Ejecución (Logs)</h3>
+  <pre id="logs"></pre>
+
+  <script type="module">
+    import { openDatabase, getById, getAll, STORES } from '../src/database/db.js';
+    import { accountService } from '../src/modules/finances/services/account.service.js';
+    import { categoryService } from '../src/modules/finances/services/category.service.js';
+    import { transactionService } from '../src/modules/finances/services/transaction.service.js';
+    import { budgetService } from '../src/modules/finances/services/budget.service.js';
+    import { BUDGET_ALERT_LEVELS } from '../src/modules/finances/models/budget.model.js';
+    import { TRANSACTION_TYPES, TRANSACTION_STATUS } from '../src/modules/finances/models/transaction.model.js';
+    import { CATEGORY_TYPES } from '../src/modules/finances/models/category.model.js';
+    import { ACCOUNT_TYPES } from '../src/modules/finances/models/account.model.js';
+    import { formatPEN } from '../src/core/money.js';
+
+    const resultsBody = document.getElementById('results-body');
+    const statusEl = document.getElementById('status');
+    const logsEl = document.getElementById('logs');
+    let testIndex = 1;
+    let passedTests = 0;
+    let failedTests = 0;
+    const testDetails = [];
+
+    function addLog(msg) {
+      console.log(`[FASE 1.3 AUDIT] ${msg}`);
+      logsEl.textContent += `${msg}\n`;
+      logsEl.scrollTop = logsEl.scrollHeight;
+    }
+
+    function recordResult(title, expected, evidence, passed) {
+      if (passed) {
+        passedTests++;
+      } else {
+        failedTests++;
+      }
+
+      testDetails.push({
+        index: testIndex,
+        title,
+        expected,
+        evidence,
+        passed
+      });
+
+      const row = document.createElement('tr');
+      row.innerHTML = `
+        <td style="color: #64748B; font-weight: bold;">${testIndex++}</td>
+        <td style="font-weight: 500;">${title}</td>
+        <td style="color: #94A3B8;">${expected}</td>
+        <td style="color: ${passed ? '#10B981' : '#EF4444'}; font-family: monospace;">${evidence}</td>
+        <td style="text-align: center;">
+          <span class="${passed ? 'badge-pass' : 'badge-fail'}">${passed ? 'PASÓ' : 'FALLÓ'}</span>
+        </td>
+      `;
+      resultsBody.appendChild(row);
+      addLog(`${passed ? '✔' : '❌'} ${title} -> ${evidence}`);
+    }
+
+    /**
+     * Ejecuta un paso de prueba con tiempo límite individual estricto (4000ms por defecto).
+     * Si la operación de IndexedDB queda pendiente, cancela el paso por timeout y continúa sin bloquear la suite.
+     */
+    async function executeStep(title, expected, testFn, timeoutMs = 4000) {
+      let timerId;
+      try {
+        const timeoutPromise = new Promise((_, reject) => {
+          timerId = setTimeout(() => {
+            reject(new Error(`Timeout (${timeoutMs}ms) en operación IndexedDB de "${title}"`));
+          }, timeoutMs);
+        });
+
+        const res = await Promise.race([testFn(), timeoutPromise]);
+        clearTimeout(timerId);
+
+        recordResult(title, expected, res.evidence, res.passed);
+      } catch (err) {
+        clearTimeout(timerId);
+        recordResult(title, expected, `Error / Timeout: ${err.message}`, false);
+      }
+    }
+
+    async function runSuite() {
+      try {
+        addLog('--- INICIANDO SUITE DE AUDITORÍA FASE 1.3 (PRESUPUESTOS MENSUALES) ---');
+
+        let db, accOrigen, accDestino, catComida, catIngreso, budgetNov;
+
+        // 1. Esquema IndexedDB y Almacén BUDGETS
+        await executeStep(
+          'Esquema IndexedDB y Almacén BUDGETS',
+          'Almacén BUDGETS existe con índices idx_budgets_month y idx_budgets_category',
+          async () => {
+            db = await openDatabase();
+            const hasBudgetsStore = db.objectStoreNames.contains(STORES.BUDGETS);
+            const hasOutboxStore = db.objectStoreNames.contains(STORES.OUTBOX_MUTATIONS);
+            let hasIndexes = false;
+            if (hasBudgetsStore) {
+              const txCheck = db.transaction([STORES.BUDGETS], 'readonly');
+              const store = txCheck.objectStore(STORES.BUDGETS);
+              hasIndexes = store.indexNames.contains('idx_budgets_month') && store.indexNames.contains('idx_budgets_category');
+            }
+            return {
+              evidence: `Almacén BUDGETS: ${hasBudgetsStore} | Índices month y category: ${hasIndexes}`,
+              passed: hasBudgetsStore && hasOutboxStore && hasIndexes
+            };
+          }
+        );
+
+        // 2. Configuración Inicial de Cuentas y Categorías
+        await executeStep(
+          'Configuración Inicial de Cuentas y Categorías',
+          'Cuentas y categorías de prueba persistidas con éxito en IndexedDB',
+          async () => {
+            accOrigen = await accountService.create({
+              name: `Cuenta Operativa BCP ${Date.now()}`,
+              type: ACCOUNT_TYPES.BANK_CHECKING,
+              initial_balance_cents: 500000,
+              currency: 'PEN',
+              color: '#3B82F6',
+              icon: '🏦'
+            });
+
+            accDestino = await accountService.create({
+              name: `Ahorro BBVA ${Date.now()}`,
+              type: ACCOUNT_TYPES.BANK_SAVINGS,
+              initial_balance_cents: 100000,
+              currency: 'PEN',
+              color: '#10B981',
+              icon: '💰'
+            });
+
+            catComida = await categoryService.create({
+              name: `Alimentación Test ${Date.now()}`,
+              type: CATEGORY_TYPES.EXPENSE,
+              icon: '🛒',
+              color: '#EF4444'
+            });
+
+            catIngreso = await categoryService.create({
+              name: `Sueldo Test ${Date.now()}`,
+              type: CATEGORY_TYPES.INCOME,
+              icon: '💵',
+              color: '#10B981'
+            });
+
+            return {
+              evidence: `Cuenta BCP: ${accOrigen.id} | Cat Gasto: ${catComida.id} | Cat Ingreso: ${catIngreso.id}`,
+              passed: Boolean(accOrigen.id && accDestino.id && catComida.id && catIngreso.id)
+            };
+          }
+        );
+
+        // 3. Validación: Rechazo de Presupuesto en Categorías de Ingreso
+        await executeStep(
+          'Rechazo de Presupuesto en Categorías de Ingreso',
+          'No permite asignar presupuestos a categorías que no sean de tipo EXPENSE',
+          async () => {
+            let ingresoRechazado = false;
+            try {
+              await budgetService.createBudget({
+                category_id: catIngreso.id,
+                month_year: '2026-11',
+                limit_cents: 200000
+              });
+            } catch (err) {
+              ingresoRechazado = err.message.includes('Solo se pueden crear presupuestos para categorías de gasto');
+            }
+            return {
+              evidence: `Bloqueo validado correctamente: ${ingresoRechazado}`,
+              passed: ingresoRechazado
+            };
+          }
+        );
+
+        // 4. Creación y Persistencia Real de Presupuesto en IndexedDB (Céntimos Enteros)
+        await executeStep(
+          'Persistencia Real de Presupuesto en IndexedDB',
+          'Presupuesto guardado en STORES.BUDGETS con limit_cents en céntimos enteros (100,000)',
+          async () => {
+            budgetNov = await budgetService.createBudget({
+              category_id: catComida.id,
+              month_year: '2026-11',
+              limit_cents: 100000, // S/ 1,000.00
+              notes: 'Techo mensual para compras de alimentos'
+            });
+            const rawBudgetInDb = await getById(STORES.BUDGETS, budgetNov.id);
+            return {
+              evidence: `ID: ${rawBudgetInDb.id} | Límite: ${rawBudgetInDb.limit_cents}¢ (${formatPEN(rawBudgetInDb.limit_cents)}) | Mes: ${rawBudgetInDb.month_year}`,
+              passed: rawBudgetInDb && rawBudgetInDb.limit_cents === 100000 && Number.isInteger(rawBudgetInDb.limit_cents)
+            };
+          }
+        );
+
+        // 5. Verificación de Mutación en STORES.OUTBOX_MUTATIONS
+        await executeStep(
+          'Registro de Mutación en Bandeja de Salida (Outbox)',
+          'Mutación registrada en STORES.OUTBOX_MUTATIONS para sincronización offline-first',
+          async () => {
+            const allOutbox = await getAll(STORES.OUTBOX_MUTATIONS);
+            const outboxEntry = allOutbox.find(m => m.entity === 'budgets' && m.entity_id === budgetNov.id && m.action === 'create');
+            return {
+              evidence: `Outbox ID: ${outboxEntry?.id} | Acción: ${outboxEntry?.action} | Entidad: ${outboxEntry?.entity}`,
+              passed: Boolean(outboxEntry)
+            };
+          }
+        );
+
+        // 6. Prevención de Duplicados en el Mismo Mes
+        await executeStep(
+          'Prevención de Presupuestos Duplicados por Mes y Categoría',
+          'Impide registrar un segundo presupuesto activo para la misma categoría en 2026-11',
+          async () => {
+            let duplicadoBloqueado = false;
+            try {
+              await budgetService.createBudget({
+                category_id: catComida.id,
+                month_year: '2026-11',
+                limit_cents: 150000
+              });
+            } catch (err) {
+              duplicadoBloqueado = err.message.includes('Ya existe un presupuesto para la categoría');
+            }
+            return {
+              evidence: `Duplicado rechazado correctamente: ${duplicadoBloqueado}`,
+              passed: duplicadoBloqueado
+            };
+          }
+        );
+
+        // 7. Cómputo Inicial: 0% Consumido, 100% Disponible, Alerta NORMAL
+        await executeStep(
+          'Cómputo Inicial de Presupuesto (Sin Gastos)',
+          '0% gastado, 100% disponible (100,000¢) y alerta NORMAL',
+          async () => {
+            const ov1 = await budgetService.getMonthlyBudgetOverview('2026-11');
+            const item1 = ov1.items.find(i => i.budget.id === budgetNov.id);
+            return {
+              evidence: `Gastado Liq: ${item1.cleared_spent_cents}¢ | Disp: ${formatPEN(item1.available_cents)} | Consumo: ${item1.percentage_total}% | Alerta: ${item1.alert_level}`,
+              passed: item1.total_spent_cents === 0 && item1.available_cents === 100000 && item1.alert_level === BUDGET_ALERT_LEVELS.NORMAL
+            };
+          }
+        );
+
+        // 8. Registro de Gasto Liquidado y Cómputo de Saldo Disponible
+        await executeStep(
+          'Impacto de Gasto Liquidado Real (40% Consumido)',
+          'Gastado liquidado 40,000¢, disponible 60,000¢ (60%), alerta NORMAL',
+          async () => {
+            await transactionService.createTransaction({
+              type: TRANSACTION_TYPES.EXPENSE,
+              amount_cents: 40000, // S/ 400.00
+              account_id: accOrigen.id,
+              category_id: catComida.id,
+              operation_date: '2026-11-04',
+              status: TRANSACTION_STATUS.CLEARED,
+              description: 'Supermercado quincena'
+            });
+            const ov2 = await budgetService.getMonthlyBudgetOverview('2026-11');
+            const item2 = ov2.items.find(i => i.budget.id === budgetNov.id);
+            return {
+              evidence: `Gastado Liq: ${formatPEN(item2.cleared_spent_cents)} | Disponible: ${formatPEN(item2.available_cents)} | Consumo: ${item2.percentage_total}%`,
+              passed: item2.cleared_spent_cents === 40000 && item2.projected_spent_cents === 0 && item2.available_cents === 60000 && item2.alert_level === BUDGET_ALERT_LEVELS.NORMAL
+            };
+          }
+        );
+
+        // 9. Registro de Gasto Proyectado y Umbral de ALERTA (≥ 70%)
+        await executeStep(
+          'Separación Liquidado vs Proyectado y Activación de Alerta WARNING (≥ 70%)',
+          'Liquidado 40,000¢ + Proyectado 35,000¢ = 75,000¢ (75%), disponible 25,000¢, alerta WARNING',
+          async () => {
+            await transactionService.createTransaction({
+              type: TRANSACTION_TYPES.EXPENSE,
+              amount_cents: 35000, // S/ 350.00 proyectado
+              account_id: accOrigen.id,
+              category_id: catComida.id,
+              operation_date: '2026-11-27',
+              status: TRANSACTION_STATUS.PROJECTED,
+              description: 'Provisión compras fin de mes'
+            });
+            const ov3 = await budgetService.getMonthlyBudgetOverview('2026-11');
+            const item3 = ov3.items.find(i => i.budget.id === budgetNov.id);
+            return {
+              evidence: `Liq: ${formatPEN(item3.cleared_spent_cents)} | Proy: ${formatPEN(item3.projected_spent_cents)} | Total: ${formatPEN(item3.total_spent_cents)} (75%) | Alerta: ${item3.alert_level}`,
+              passed: item3.cleared_spent_cents === 40000 && item3.projected_spent_cents === 35000 && item3.total_spent_cents === 75000 && item3.alert_level === BUDGET_ALERT_LEVELS.WARNING && ov3.categories_in_warning.length === 1
+            };
+          }
+        );
+
+        // 10. Umbral de ALERTA CRÍTICA (≥ 90%)
+        await executeStep(
+          'Activación de Umbral de Alerta CRITICAL (≥ 90%)',
+          'Total gastado 93,000¢ (93%), disponible 7,000¢, nivel alerta CRITICAL',
+          async () => {
+            await transactionService.createTransaction({
+              type: TRANSACTION_TYPES.EXPENSE,
+              amount_cents: 18000, // S/ 180.00 liquidado adicional -> total 93,000¢
+              account_id: accOrigen.id,
+              category_id: catComida.id,
+              operation_date: '2026-11-15',
+              status: TRANSACTION_STATUS.CLEARED,
+              description: 'Cena familiar'
+            });
+            const ov4 = await budgetService.getMonthlyBudgetOverview('2026-11');
+            const item4 = ov4.items.find(i => i.budget.id === budgetNov.id);
+            return {
+              evidence: `Total Gastado: ${formatPEN(item4.total_spent_cents)} (93%) | Disp: ${formatPEN(item4.available_cents)} | Alerta: ${item4.alert_level}`,
+              passed: item4.total_spent_cents === 93000 && item4.available_cents === 7000 && item4.alert_level === BUDGET_ALERT_LEVELS.CRITICAL && ov4.categories_in_critical.length === 1
+            };
+          }
+        );
+
+        // 11. Umbral de LÍMITE EXCEDIDO (≥ 100%) y Saldo Disponible Negativo
+        await executeStep(
+          'Activación de Límite EXCEEDED (≥ 100%) y Saldo Disponible Negativo',
+          'Total gastado 105,000¢ (105%), disponible -5,000¢ (-S/ 50.00 de déficit), alerta EXCEEDED',
+          async () => {
+            await transactionService.createTransaction({
+              type: TRANSACTION_TYPES.EXPENSE,
+              amount_cents: 12000, // S/ 120.00 liquidado adicional -> total 105,000¢
+              account_id: accOrigen.id,
+              category_id: catComida.id,
+              operation_date: '2026-11-18',
+              status: TRANSACTION_STATUS.CLEARED,
+              description: 'Compras adicionales de bodega'
+            });
+            const ov5 = await budgetService.getMonthlyBudgetOverview('2026-11');
+            const item5 = ov5.items.find(i => i.budget.id === budgetNov.id);
+            return {
+              evidence: `Total: ${formatPEN(item5.total_spent_cents)} | Exceso: ${formatPEN(item5.available_cents)} | Alerta: ${item5.alert_level} | Excedido: ${item5.is_exceeded}`,
+              passed: item5.total_spent_cents === 105000 && item5.available_cents === -5000 && item5.alert_level === BUDGET_ALERT_LEVELS.EXCEEDED && item5.is_exceeded === true && ov5.categories_exceeded.length === 1
+            };
+          }
+        );
+
+        // 12. Exclusión Estricta de Transferencias entre Cuentas
+        await executeStep(
+          'Exclusión Total de Transferencias en Presupuestos',
+          'La transferencia de 80,000¢ no alteró los 105,000¢ de gasto ni afectó el presupuesto',
+          async () => {
+            await transactionService.createTransaction({
+              type: TRANSACTION_TYPES.TRANSFER,
+              amount_cents: 80000,
+              account_id: accOrigen.id,
+              destination_account_id: accDestino.id,
+              operation_date: '2026-11-20',
+              status: TRANSACTION_STATUS.CLEARED,
+              description: 'Traspaso a cuenta de ahorros'
+            });
+            const ovTransferCheck = await budgetService.getMonthlyBudgetOverview('2026-11');
+            const itemTransferCheck = ovTransferCheck.items.find(i => i.budget.id === budgetNov.id);
+            return {
+              evidence: `Gasto presupuestal tras transferencia: ${formatPEN(itemTransferCheck.total_spent_cents)} (105000¢ intacto)`,
+              passed: itemTransferCheck.total_spent_cents === 105000 && ovTransferCheck.total_spent_cents === 105000
+            };
+          }
+        );
+
+        // 13. Aislamiento Histórico por Mes (YYYY-MM)
+        await executeStep(
+          'Aislamiento Histórico y Consulta de Meses Anteriores',
+          'Octubre 2026 muestra exactamente 20,000¢ gastados (25%) y Noviembre 2026 mantiene 105,000¢',
+          async () => {
+            await budgetService.createBudget({
+              category_id: catComida.id,
+              month_year: '2026-10',
+              limit_cents: 80000
+            });
+            await transactionService.createTransaction({
+              type: TRANSACTION_TYPES.EXPENSE,
+              amount_cents: 20000,
+              account_id: accOrigen.id,
+              category_id: catComida.id,
+              operation_date: '2026-10-12',
+              status: TRANSACTION_STATUS.CLEARED,
+              description: 'Supermercado Octubre'
+            });
+            const ovOct = await budgetService.getMonthlyBudgetOverview('2026-10');
+            const ovNovRecheck = await budgetService.getMonthlyBudgetOverview('2026-11');
+            return {
+              evidence: `Oct 2026: Gastado ${formatPEN(ovOct.total_spent_cents)} / Límite ${formatPEN(ovOct.total_budgeted_cents)} | Nov 2026: Gastado ${formatPEN(ovNovRecheck.total_spent_cents)}`,
+              passed: ovOct.total_spent_cents === 20000 && ovOct.total_budgeted_cents === 80000 && ovNovRecheck.total_spent_cents === 105000
+            };
+          }
+        );
+
+        // 14. Edición de Presupuesto Existente y Recálculo Dinámico de Alerta
+        await executeStep(
+          'Edición de Presupuesto y Recálculo Dinámico de Estado',
+          'Límite ampliado a 120,000¢: disponible vuelve a ser positivo (+15,000¢), alerta baja a WARNING (87.5%)',
+          async () => {
+            await budgetService.updateBudget(budgetNov.id, {
+              limit_cents: 120000,
+              notes: 'Límite ampliado con asignación extraordinaria'
+            });
+            const ov6 = await budgetService.getMonthlyBudgetOverview('2026-11');
+            const item6 = ov6.items.find(i => i.budget.id === budgetNov.id);
+            return {
+              evidence: `Nuevo Límite: ${formatPEN(item6.limit_cents)} | Disp: ${formatPEN(item6.available_cents)} | Consumo: ${item6.percentage_total}% | Alerta: ${item6.alert_level}`,
+              passed: item6.limit_cents === 120000 && item6.available_cents === 15000 && item6.alert_level === BUDGET_ALERT_LEVELS.WARNING && item6.is_exceeded === false
+            };
+          }
+        );
+
+        // 15. Integridad con Categorías Archivadas
+        await executeStep(
+          'Trazabilidad e Integridad con Categorías Archivadas',
+          'Al archivar la categoría, el presupuesto conserva su nombre, icono, color e historial de gastos intactos',
+          async () => {
+            await categoryService.archive(catComida.id);
+            const ovArchivedCheck = await budgetService.getMonthlyBudgetOverview('2026-11');
+            const itemArchived = ovArchivedCheck.items.find(i => i.budget.id === budgetNov.id);
+            return {
+              evidence: `Nombre resuelto: "${itemArchived.category.name}" | Icono: ${itemArchived.category.icon} | is_active: ${itemArchived.category.is_active}`,
+              passed: itemArchived.category.name.startsWith('Alimentación Test') && itemArchived.category.is_active === false && itemArchived.total_spent_cents === 105000
+            };
+          }
+        );
+
+        // 16. Eliminación Lógica (Soft Delete) del Presupuesto
+        await executeStep(
+          'Eliminación Lógica (Soft Delete) y Preservación de Auditoría',
+          'deleted_at establecido en IndexedDB; presupuesto excluido de consultas activas pero preservado para auditoría',
+          async () => {
+            await budgetService.deleteBudget(budgetNov.id);
+            const ovAfterDelete = await budgetService.getMonthlyBudgetOverview('2026-11');
+            const activeBudgetAfterDelete = await budgetService.getBudgetById(budgetNov.id, false);
+            const rawBudgetInDbAfterDelete = await getById(STORES.BUDGETS, budgetNov.id);
+            return {
+              evidence: `Activo en overview: ${ovAfterDelete.items.length === 0} | getById activo: ${activeBudgetAfterDelete === null} | deleted_at en DB: ${Boolean(rawBudgetInDbAfterDelete.deleted_at)}`,
+              passed: ovAfterDelete.items.length === 0 && activeBudgetAfterDelete === null && rawBudgetInDbAfterDelete.deleted_at !== null
+            };
+          }
+        );
+
+        // Resumen final de la suite
+        statusEl.className = failedTests === 0 ? 'status-done' : 'status-error';
+        statusEl.textContent = `Auditoría Concluida: ${passedTests} de ${passedTests + failedTests} pruebas superadas (${failedTests} fallidas).`;
+        addLog(`--- RESUMEN FINAL: ${passedTests} PASADAS, ${failedTests} FALLIDAS ---`);
+
+        // Enviar resultados al servidor nativo
+        try {
+          await fetch('/api/audit-result', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              suite: 'Fase 1.3 Integration Audit (IndexedDB Real)',
+              passedTests,
+              failedTests,
+              totalTests: passedTests + failedTests,
+              status: failedTests === 0 ? 'SUCCESS' : 'FAILED',
+              details: testDetails,
+              timestamp: new Date().toISOString()
+            })
+          });
+        } catch (e) {
+          console.warn('No se pudo enviar resultado a /api/audit-result:', e);
+        }
+
+      } catch (globalErr) {
+        statusEl.className = 'status-error';
+        statusEl.textContent = `Error crítico en ejecución: ${globalErr.message}`;
+        addLog(`CRITICAL ERROR: ${globalErr.stack || globalErr.message}`);
+
+        try {
+          await fetch('/api/audit-result', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              suite: 'Fase 1.3 Integration Audit (IndexedDB Real)',
+              success: false,
+              error: globalErr.message,
+              stack: globalErr.stack,
+              timestamp: new Date().toISOString()
+            })
+          });
+        } catch (_) {}
+      }
+    }
+
+    runSuite();
+  </script>
+</body>
+</html>

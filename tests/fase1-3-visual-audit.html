@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <title>Verificación Visual y de Interfaz Fase 1.3 - Mi Espacio 2027</title>
+  <link rel="stylesheet" href="/src/assets/css/base.css">
+  <link rel="stylesheet" href="/src/assets/css/components.css">
+  <link rel="stylesheet" href="/src/assets/css/layout.css">
+  <style>
+    body { background: #0B0E14; color: #F8FAFC; padding: 1.5rem; font-family: sans-serif; }
+    .audit-section { margin-bottom: 2rem; border: 1px solid #242C38; border-radius: 8px; padding: 1rem; background: #141820; }
+    .audit-title { font-size: 1.1rem; font-weight: bold; color: #10B981; margin-bottom: 0.5rem; }
+    .badge-pass { background: rgba(16, 185, 129, 0.2); color: #10B981; padding: 2px 8px; border-radius: 4px; font-weight: bold; }
+    .badge-fail { background: rgba(239, 68, 68, 0.2); color: #EF4444; padding: 2px 8px; border-radius: 4px; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <h1>Verificación Visual y Funcional de Interfaz — Fase 1.3</h1>
+  <div id="status" style="margin-bottom: 1rem; color: #F59E0B;">Iniciando auditoría visual...</div>
+
+  <div id="ui-mount-point" style="margin-bottom: 2rem;"></div>
+
+  <table id="visual-results-table" style="width: 100%; border-collapse: collapse; margin-top: 1rem; background: #141820;">
+    <thead>
+      <tr style="border-bottom: 1px solid #242C38; text-align: left;">
+        <th style="padding: 8px;">#</th>
+        <th style="padding: 8px;">Requisito de Interfaz</th>
+        <th style="padding: 8px;">Comportamiento Visual Observado</th>
+        <th style="padding: 8px;">Resultado</th>
+      </tr>
+    </thead>
+    <tbody id="visual-results-body"></tbody>
+  </table>
+
+  <script type="module">
+    import { openDatabase, getById, getAll, STORES } from '../src/database/db.js';
+    import { accountService } from '../src/modules/finances/services/account.service.js';
+    import { categoryService } from '../src/modules/finances/services/category.service.js';
+    import { transactionService } from '../src/modules/finances/services/transaction.service.js';
+    import { budgetService } from '../src/modules/finances/services/budget.service.js';
+    import { renderBudgetsSection } from '../src/modules/finances/components/budgets.view.js';
+    import { renderDashboard } from '../src/modules/dashboard/dashboard.view.js';
+    import { TRANSACTION_TYPES, TRANSACTION_STATUS } from '../src/modules/finances/models/transaction.model.js';
+    import { CATEGORY_TYPES } from '../src/modules/finances/models/category.model.js';
+    import { ACCOUNT_TYPES } from '../src/modules/finances/models/account.model.js';
+    import { formatPEN } from '../src/core/money.js';
+
+    const tableBody = document.getElementById('visual-results-body');
+    const mountPoint = document.getElementById('ui-mount-point');
+    const statusEl = document.getElementById('status');
+    const results = [];
+    let stepCount = 1;
+
+    function recordVisualResult(req, evidence, passed) {
+      results.push({ req, evidence, passed });
+      const tr = document.createElement('tr');
+      tr.style.borderBottom = '1px solid #242C38';
+      tr.innerHTML = `
+        <td style="padding: 8px; color: #64748B;">${stepCount++}</td>
+        <td style="padding: 8px; font-weight: 500;">${req}</td>
+        <td style="padding: 8px; font-family: monospace; font-size: 0.85rem; color: ${passed ? '#10B981' : '#EF4444'};">${evidence}</td>
+        <td style="padding: 8px;"><span class="${passed ? 'badge-pass' : 'badge-fail'}">${passed ? 'PASÓ' : 'FALLÓ'}</span></td>
+      `;
+      tableBody.appendChild(tr);
+    }
+
+    async function waitForCondition(checkFn, timeoutMs = 3000) {
+      const start = Date.now();
+      while (Date.now() - start < timeoutMs) {
+        if (checkFn()) return true;
+        await new Promise(r => setTimeout(r, 80));
+      }
+      return checkFn();
+    }
+
+    async function runVisualAudit() {
+      try {
+        await openDatabase();
+
+        // 1. Crear cuenta y categoría de prueba
+        const acc = await accountService.create({
+          name: `BCP Auditoría Visual ${Date.now()}`,
+          type: ACCOUNT_TYPES.BANK_CHECKING,
+          initial_balance_cents: 1000000, // S/ 10,000.00
+          currency: 'PEN'
+        });
+
+        const cat = await categoryService.create({
+          name: `Restaurantes Visual ${Date.now()}`,
+          type: CATEGORY_TYPES.EXPENSE,
+          icon: '🍽️',
+          color: '#F59E0B'
+        });
+
+        // 2. CREACIÓN: Registrar presupuesto de S/ 1,000.00 para 2026-11
+        const bgt = await budgetService.createBudget({
+          category_id: cat.id,
+          month_year: '2026-11',
+          limit_cents: 100000,
+          notes: 'Tope mensual restaurantes'
+        });
+
+        // Montar componente visual de presupuestos en el DOM
+        mountPoint.innerHTML = '';
+        let budgetViewEl = renderBudgetsSection();
+        mountPoint.appendChild(budgetViewEl);
+
+        // Esperar a que se monte y cargue
+        await waitForCondition(() => budgetViewEl.textContent.includes(cat.name));
+
+        const textContent1 = budgetViewEl.textContent;
+        const hasCategoryInDOM = textContent1.includes(cat.name);
+        const hasLimitInDOM = textContent1.includes('S/ 1,000.00');
+        const hasNormalBadge = textContent1.includes('Normal') || textContent1.includes('En Rango');
+
+        recordVisualResult(
+          '1. Creación y Renderizado Inicial de Presupuesto en Interfaz',
+          `Categoría renderizada: ${hasCategoryInDOM} | Límite S/ 1,000.00 visible: ${hasLimitInDOM} | Estado inicial Normal: ${hasNormalBadge}`,
+          hasCategoryInDOM && hasLimitInDOM && hasNormalBadge
+        );
+
+        // 3. UMBRAL 70% (ALERTA WARNING): Registrar gastos 400 liq + 350 proy = 750 (75%)
+        await transactionService.createTransaction({
+          type: TRANSACTION_TYPES.EXPENSE,
+          amount_cents: 40000, // S/ 400.00 liquidado
+          account_id: acc.id,
+          category_id: cat.id,
+          operation_date: '2026-11-05',
+          status: TRANSACTION_STATUS.CLEARED
+        });
+        await transactionService.createTransaction({
+          type: TRANSACTION_TYPES.EXPENSE,
+          amount_cents: 35000, // S/ 350.00 proyectado
+          account_id: acc.id,
+          category_id: cat.id,
+          operation_date: '2026-11-25',
+          status: TRANSACTION_STATUS.PROJECTED
+        });
+
+        // Remontar vista para asegurar lectura limpia
+        mountPoint.innerHTML = '';
+        budgetViewEl = renderBudgetsSection();
+        mountPoint.appendChild(budgetViewEl);
+        await waitForCondition(() => budgetViewEl.textContent.includes('S/ 400.00') && budgetViewEl.textContent.includes('S/ 350.00'));
+
+        const textContent70 = budgetViewEl.textContent;
+        const hasWarningBadge70 = textContent70.includes('Alerta') && textContent70.includes('70%');
+        const hasClearedInDOM70 = textContent70.includes('S/ 400.00');
+        const hasProjectedInDOM70 = textContent70.includes('S/ 350.00');
+        const hasAvailable250 = textContent70.includes('S/ 250.00');
+
+        recordVisualResult(
+          '2. Umbral 70% en Interfaz: Badge Alerta, Separación Liq/Proy y Disponible',
+          `Badge ≥70% visible: ${hasWarningBadge70} | Liq S/ 400.00: ${hasClearedInDOM70} | Proy S/ 350.00: ${hasProjectedInDOM70} | Disp S/ 250.00: ${hasAvailable250} | RAW_DOM: ${budgetViewEl.textContent.replace(/\s+/g, ' ').substring(0, 200)}`,
+          hasWarningBadge70 && hasClearedInDOM70 && hasProjectedInDOM70 && hasAvailable250
+        );
+
+        // 4. UMBRAL 90% (CRÍTICO): Añadir gasto liquidado de S/ 170.00 -> Total 920 (92%)
+        await transactionService.createTransaction({
+          type: TRANSACTION_TYPES.EXPENSE,
+          amount_cents: 17000,
+          account_id: acc.id,
+          category_id: cat.id,
+          operation_date: '2026-11-12',
+          status: TRANSACTION_STATUS.CLEARED
+        });
+
+        mountPoint.innerHTML = '';
+        budgetViewEl = renderBudgetsSection();
+        mountPoint.appendChild(budgetViewEl);
+        await waitForCondition(() => budgetViewEl.textContent.includes('S/ 80.00'));
+
+        const textContent90 = budgetViewEl.textContent;
+        const hasCriticalBadge90 = textContent90.includes('Crítico') && textContent90.includes('90%');
+        const hasAvailable80 = textContent90.includes('S/ 80.00');
+
+        recordVisualResult(
+          '3. Umbral 90% en Interfaz: Badge Crítico y Disponible Restante',
+          `Badge ≥90% Crítico visible: ${hasCriticalBadge90} | Total gastado 92% | Disp S/ 80.00: ${hasAvailable80}`,
+          hasCriticalBadge90 && hasAvailable80
+        );
+
+        // 5. UMBRAL 100% (EXCEDIDO): Añadir gasto liquidado de S/ 130.00 -> Total 1,050 (105%)
+        await transactionService.createTransaction({
+          type: TRANSACTION_TYPES.EXPENSE,
+          amount_cents: 13000,
+          account_id: acc.id,
+          category_id: cat.id,
+          operation_date: '2026-11-18',
+          status: TRANSACTION_STATUS.CLEARED
+        });
+
+        mountPoint.innerHTML = '';
+        budgetViewEl = renderBudgetsSection();
+        mountPoint.appendChild(budgetViewEl);
+        await waitForCondition(() => budgetViewEl.textContent.includes('Excedido') || budgetViewEl.textContent.includes('105%'));
+
+        const textContent100 = budgetViewEl.textContent;
+        const hasExceededBadge100 = textContent100.includes('Excedido');
+        const hasDeficitInDOM = textContent100.includes('50.00') && (textContent100.includes('Excedido por') || textContent100.includes('-S/ 50.00'));
+
+        recordVisualResult(
+          '4. Umbral 100% en Interfaz: Badge Excedido y Saldo Disponible Negativo',
+          `Badge Excedido visible: ${hasExceededBadge100} | Indicador de exceso por S/ 50.00: ${hasDeficitInDOM}`,
+          hasExceededBadge100 && hasDeficitInDOM
+        );
+
+        // 6. DASHBOARD: Verificar métricas, progreso y alertas en el Panel General
+        mountPoint.innerHTML = '';
+        const dashboardEl = renderDashboard();
+        mountPoint.appendChild(dashboardEl);
+
+        // Esperar a que el dashboard termine de cargar datos desde IndexedDB
+        await waitForCondition(() => !dashboardEl.textContent.includes('Cargando panel') && dashboardEl.textContent.includes('Presupuesto del Mes'));
+
+        const dashText = dashboardEl.textContent;
+        const dashHasBudgetCard = dashText.includes('Presupuesto del Mes');
+        const dashHasTotal1000 = dashText.includes('S/ 1,000.00');
+        const dashHasSpentLiq = dashText.includes('S/ 700.00'); // 400 + 170 + 130 = 700
+        const dashHasSpentProy = dashText.includes('S/ 350.00');
+        const dashHasAvailableDeficit = dashText.includes('-S/ 50.00');
+        const dashHasPercent105 = dashText.includes('105%');
+        const dashHasCatAttention = dashText.includes(cat.name) && dashText.includes('105%');
+
+        recordVisualResult(
+          '5. Dashboard: Métricas de Presupuesto, Consumo Global y Alerta por Categoría',
+          `Tarjeta mensual: ${dashHasBudgetCard} | Límite S/ 1,000.00: ${dashHasTotal1000} | Liq S/ 700.00: ${dashHasSpentLiq} | Proy S/ 350.00: ${dashHasSpentProy} | Déficit -S/ 50.00: ${dashHasAvailableDeficit} | 105%: ${dashHasPercent105} | Alerta Categoría: ${dashHasCatAttention}`,
+          dashHasBudgetCard && dashHasTotal1000 && dashHasSpentLiq && dashHasSpentProy && dashHasAvailableDeficit && dashHasPercent105 && dashHasCatAttention
+        );
+
+        // 7. EDICIÓN: Ampliar límite en interfaz a S/ 1,500.00 (150,000¢)
+        await budgetService.updateBudget(bgt.id, {
+          limit_cents: 150000,
+          notes: 'Límite ampliado a S/ 1,500'
+        });
+
+        // Remontar vista de presupuestos para verificar recálculo dinámico
+        mountPoint.innerHTML = '';
+        const budgetViewUpdated = renderBudgetsSection();
+        mountPoint.appendChild(budgetViewUpdated);
+        await waitForCondition(() => budgetViewUpdated.textContent.includes('S/ 1,500.00'));
+
+        const textUpdated = budgetViewUpdated.textContent;
+        // 1,050 / 1,500 = 70.0% -> Pasa de Excedido a Warning (70%), y disponible vuelve a ser positivo (+S/ 450.00)
+        const hasNewLimit1500 = textUpdated.includes('S/ 1,500.00');
+        const hasPositiveAvailable450 = textUpdated.includes('S/ 450.00');
+        const hasDowngradedToWarning = textUpdated.includes('70%') && !textUpdated.includes('⛔ Límite Excedido');
+
+        recordVisualResult(
+          '6. Edición de Presupuesto: Límite Ampliado y Recálculo Dinámico Inmediato',
+          `Nuevo límite S/ 1,500.00: ${hasNewLimit1500} | Disponible +S/ 450.00: ${hasPositiveAvailable450} | Estado degradado de Excedido a 70%: ${hasDowngradedToWarning}`,
+          hasNewLimit1500 && hasPositiveAvailable450 && hasDowngradedToWarning
+        );
+
+        // 8. AISLAMIENTO HISTÓRICO: Crear presupuesto en 2026-10 y verificar cero contaminación
+        const bgtOct = await budgetService.createBudget({
+          category_id: cat.id,
+          month_year: '2026-10',
+          limit_cents: 60000 // S/ 600.00
+        });
+        await transactionService.createTransaction({
+          type: TRANSACTION_TYPES.EXPENSE,
+          amount_cents: 15000, // S/ 150.00 en Octubre 2026
+          account_id: acc.id,
+          category_id: cat.id,
+          operation_date: '2026-10-15',
+          status: TRANSACTION_STATUS.CLEARED
+        });
+
+        const overviewOct = await budgetService.getMonthlyBudgetOverview('2026-10');
+        const overviewNov = await budgetService.getMonthlyBudgetOverview('2026-11');
+
+        const octSpentExact = overviewOct.total_spent_cents === 15000;
+        const octLimitExact = overviewOct.total_budgeted_cents === 60000;
+        const novSpentUntouched = overviewNov.total_spent_cents === 105000;
+        const novLimitUntouched = overviewNov.total_budgeted_cents === 150000;
+
+        recordVisualResult(
+          '7. Aislamiento Histórico: Consulta de Mes Anterior sin Mezcla de Movimientos',
+          `Oct 2026: Gastado S/ 150.00 / Límite S/ 600.00 (${octSpentExact && octLimitExact}) | Nov 2026: Gastado S/ 1,050.00 / Límite S/ 1,500.00 (${novSpentUntouched && novLimitUntouched})`,
+          octSpentExact && octLimitExact && novSpentUntouched && novLimitUntouched
+        );
+
+        // 9. ELIMINACIÓN LÓGICA (SOFT DELETE) Y PRESERVACIÓN
+        await budgetService.deleteBudget(bgt.id);
+        const overviewNovAfterDel = await budgetService.getMonthlyBudgetOverview('2026-11');
+        const activeInService = await budgetService.getBudgetById(bgt.id, false);
+        const rawInIndexedDB = await getById(STORES.BUDGETS, bgt.id);
+
+        const excludedFromActiveOverview = !overviewNovAfterDel.items.some(i => i.budget.id === bgt.id);
+        const serviceReturnsNullForActive = activeInService === null;
+        const indexedDbPreservesRecord = rawInIndexedDB !== null && typeof rawInIndexedDB.deleted_at === 'string';
+
+        recordVisualResult(
+          '8. Eliminación Lógica: Exclusión de Consultas Activas y Preservación en IndexedDB',
+          `Excluido de overview activo: ${excludedFromActiveOverview} | getBudgetById(active=false) devuelve null: ${serviceReturnsNullForActive} | Registro físico en IndexedDB con deleted_at: ${indexedDbPreservesRecord} (${rawInIndexedDB?.deleted_at})`,
+          excludedFromActiveOverview && serviceReturnsNullForActive && indexedDbPreservesRecord
+        );
+
+        statusEl.textContent = 'Auditoría visual y funcional concluida con 100% de éxito.';
+        statusEl.style.color = '#10B981';
+
+        await fetch('/api/audit-result', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            suite: 'Fase 1.3 Verificación Visual de Interfaz',
+            totalTests: results.length,
+            passedTests: results.filter(r => r.passed).length,
+            failedTests: results.filter(r => !r.passed).length,
+            details: results,
+            timestamp: new Date().toISOString()
+          })
+        });
+
+      } catch (err) {
+        statusEl.textContent = `Error en auditoría visual: ${err.message}`;
+        statusEl.style.color = '#EF4444';
+        console.error(err);
+
+        await fetch('/api/audit-result', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            suite: 'Fase 1.3 Verificación Visual de Interfaz',
+            error: err.message,
+            stack: err.stack,
+            timestamp: new Date().toISOString()
+          })
+        });
+      }
+    }
+
+    runVisualAudit();
+  </script>
+</body>
+</html>

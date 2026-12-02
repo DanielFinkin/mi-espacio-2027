@@ -1,0 +1,108 @@
+/* ==========================================================================
+   MI ESPACIO 2027 - BASE & DESIGN SYSTEM (DARK MODE MINIMALIST)
+   ========================================================================== */
+
+:root {
+  /* Paleta de Fondos & Superficies */
+  --bg-app: #0B0E14;
+  --bg-surface: #141820;
+  --bg-surface-elevated: #1B212B;
+  --bg-surface-hover: #232A36;
+  --bg-input: #10141B;
+
+  /* Bordes & Separadores */
+  --border-subtle: #242C38;
+  --border-focus: #3B82F6;
+  --border-active: #475569;
+
+  /* Tipografía & Textos */
+  --text-primary: #F8FAFC;
+  --text-secondary: #94A3B8;
+  --text-muted: #64748B;
+  --text-inverted: #0B0E14;
+
+  /* Acentos Semánticos Financieros */
+  --color-income: #10B981;      /* Esmeralda: Ingresos, balances positivos */
+  --color-income-bg: rgba(16, 185, 129, 0.12);
+  --color-expense: #F43F5E;     /* Carmesí suave: Gastos, salidas */
+  --color-expense-bg: rgba(244, 63, 94, 0.12);
+  --color-projected: #F59E0B;   /* Ámbar: Operaciones previstas / pendientes */
+  --color-projected-bg: rgba(245, 158, 11, 0.12);
+  --color-primary: #3B82F6;     /* Azul acción */
+  --color-primary-hover: #2563EB;
+  --color-conflict: #EC4899;    /* Rosa alerta para discrepancias de sync */
+
+  /* Tipografías del Sistema */
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+
+  /* Espaciados */
+  --space-1: 0.25rem;  /* 4px */
+  --space-2: 0.5rem;   /* 8px */
+  --space-3: 0.75rem;  /* 12px */
+  --space-4: 1rem;     /* 16px */
+  --space-5: 1.25rem;  /* 20px */
+  --space-6: 1.5rem;   /* 24px */
+  --space-8: 2rem;     /* 32px */
+
+  /* Radios de Borde */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-full: 9999px;
+
+  /* Sombras Sutiles */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.5);
+  --shadow-lg: 0 10px 25px rgba(0, 0, 0, 0.6);
+
+  /* Transiciones */
+  --transition-fast: 150ms ease;
+  --transition-normal: 250ms ease;
+}
+
+/* Reset Moderno */
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html, body {
+  height: 100%;
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Números y Cifras Monetarias Tabulares */
+.tabular-nums, .money, .currency, .amount {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
+  letter-spacing: -0.01em;
+}
+
+/* Enlaces y Botones Reset */
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+button {
+  font-family: inherit;
+  font-size: inherit;
+  border: none;
+  background: none;
+  cursor: pointer;
+  color: inherit;
+}
+
+input, select, textarea {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}

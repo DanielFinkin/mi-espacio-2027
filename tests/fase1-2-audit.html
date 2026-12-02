@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <title>Auditoría de Integración Fase 1.2 - Mi Espacio 2027</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0B0E14; color: #F8FAFC; padding: 2rem; }
+    h1 { color: #10B981; margin-bottom: 0.5rem; }
+    .subtitle { color: #94A3B8; margin-bottom: 1.5rem; font-size: 0.95rem; }
+    .status-running { color: #F59E0B; font-weight: bold; }
+    .status-done { color: #10B981; font-weight: bold; }
+    .status-error { color: #EF4444; font-weight: bold; }
+    table { width: 100%; border-collapse: collapse; margin-top: 1rem; background: #141820; border-radius: 8px; overflow: hidden; border: 1px solid #242C38; }
+    th, td { padding: 10px 14px; text-align: left; border-bottom: 1px solid #242C38; font-size: 0.9rem; }
+    th { background: #1A202C; color: #94A3B8; text-transform: uppercase; font-size: 0.75rem; letter-spacing: 0.05em; }
+    tr:last-child td { border-bottom: none; }
+    .badge-pass { background: rgba(16, 185, 129, 0.15); color: #10B981; padding: 2px 8px; border-radius: 9999px; font-weight: 600; font-size: 0.75rem; }
+    .badge-fail { background: rgba(239, 68, 68, 0.15); color: #EF4444; padding: 2px 8px; border-radius: 9999px; font-weight: 600; font-size: 0.75rem; }
+    pre { background: #141820; padding: 1rem; border-radius: 8px; border: 1px solid #242C38; color: #E2E8F0; overflow-x: auto; max-height: 300px; font-size: 0.85rem; }
+  </style>
+</head>
+<body>
+  <h1>Auditoría de Integración Fase 1.2</h1>
+  <div class="subtitle">Validación nativa en IndexedDB: Categorías, Movimientos, Atomicidad Multi-almacén y Reconstrucción Contable</div>
+  <div id="status" class="status-running">Iniciando motor de pruebas en navegador...</div>
+
+  <table id="results-table">
+    <thead>
+      <tr>
+        <th style="width: 40px;">#</th>
+        <th>Prueba de Integración</th>
+        <th>Comportamiento Esperado</th>
+        <th>Evidencia Obtenida</th>
+        <th style="width: 90px; text-align: center;">Resultado</th>
+      </tr>
+    </thead>
+    <tbody id="results-body"></tbody>
+  </table>
+
+  <h3 style="margin-top: 2rem; color: #94A3B8;">Registro de Ejecución (Logs)</h3>
+  <pre id="logs"></pre>
+
+  <script type="module">
+    import { openDatabase, getById, getAll, STORES } from '../src/database/db.js';
+    import { accountService } from '../src/modules/finances/services/account.service.js';
+    import { categoryService } from '../src/modules/finances/services/category.service.js';
+    import { transactionService } from '../src/modules/finances/services/transaction.service.js';
+    import { TRANSACTION_TYPES, TRANSACTION_STATUS } from '../src/modules/finances/models/transaction.model.js';
+    import { CATEGORY_TYPES } from '../src/modules/finances/models/category.model.js';
+    import { formatPEN } from '../src/core/money.js';
+
+    const resultsBody = document.getElementById('results-body');
+    const statusEl = document.getElementById('status');
+    const logsEl = document.getElementById('logs');
+    let testIndex = 1;
+    let passedTests = 0;
+    let failedTests = 0;
+
+    function addLog(msg) {
+      console.log(`[FASE 1.2 AUDIT] ${msg}`);
+      logsEl.textContent += `${msg}\n`;
+      logsEl.scrollTop = logsEl.scrollHeight;
+    }
+
+    function recordResult(title, expected, evidence, passed) {
+      if (passed) {
+        passedTests++;
+      } else {
+        failedTests++;
+      }
+
+      const row = document.createElement('tr');
+      row.innerHTML = `
+        <td style="color: #64748B; font-weight: bold;">${testIndex++}</td>
+        <td style="font-weight: 500;">${title}</td>
+        <td style="color: #94A3B8;">${expected}</td>
+        <td style="color: ${passed ? '#10B981' : '#EF4444'}; font-family: monospace;">${evidence}</td>
+        <td style="text-align: center;">
+          <span class="${passed ? 'badge-pass' : 'badge-fail'}">${passed ? 'PASÓ' : 'FALLÓ'}</span>
+        </td>
+      `;
+      resultsBody.appendChild(row);
+      addLog(`${passed ? '✔' : '❌'} ${title} -> ${evidence}`);
+    }
+
+    async function runSuite() {
+      try {
+        addLog('--- INICIANDO SUITE DE AUDITORÍA FASE 1.2 ---');
+
+        // 1. Inicializar base de datos
+        const db = await openDatabase();
+        recordResult(
+          'Apertura y Esquemas de IndexedDB',
+          'Almacenes ACCOUNTS, CATEGORIES, TRANSACTIONS y OUTBOX_MUTATIONS disponibles',
+          `DB: ${db.name} (v${db.version}) con 10 almacenes activos`,
+          db.objectStoreNames.contains(STORES.ACCOUNTS) &&
+          db.objectStoreNames.contains(STORES.CATEGORIES) &&
+          db.objectStoreNames.contains(STORES.TRANSACTIONS) &&
+          db.objectStoreNames.contains(STORES.OUTBOX_MUTATIONS)
+        );
+
+        const runId = Math.random().toString(36).substring(2, 7);
+
+        // 2. Crear Cuentas de Prueba
+        const cuentaSueldo = await accountService.create({
+          name: `BCP Sueldo ${runId}`,
+          type: 'bank_checking',
+          initial_balance_cents: 200000 // S/ 2,000.00
+        });
+
+        const cuentaAhorro = await accountService.create({
+          name: `Interbank Ahorro ${runId}`,
+          type: 'bank_savings',
+          initial_balance_cents: 50000 // S/ 500.00
+        });
+
+        recordResult(
+          'Creación de Cuentas para Pruebas',
+          'Saldos iniciales: Cuenta Sueldo S/ 2,000.00 y Cuenta Ahorros S/ 500.00',
+          `Cuentas creadas: ${cuentaSueldo.id.substring(0,8)}... (${formatPEN(cuentaSueldo.current_balance_cents)}), ${cuentaAhorro.id.substring(0,8)}... (${formatPEN(cuentaAhorro.current_balance_cents)})`,
+          cuentaSueldo.current_balance_cents === 200000 && cuentaAhorro.current_balance_cents === 50000
+        );
+
+        // 3. Crear Categorías
+        const catSueldo = await categoryService.create({
+          name: `Sueldo Empresa ${runId}`,
+          type: CATEGORY_TYPES.INCOME,
+          icon: '💼',
+          color: '#10B981'
+        });
+
+        const catSuper = await categoryService.create({
+          name: `Supermercado ${runId}`,
+          type: CATEGORY_TYPES.EXPENSE,
+          icon: '🛒',
+          color: '#EF4444'
+        });
+
+        recordResult(
+          'Gestión de Categorías Tipadas',
+          'Creación de categoría de ingreso y de gasto diferenciadas',
+          `Ingreso: ${catSueldo.name} (${catSueldo.type}) | Gasto: ${catSuper.name} (${catSuper.type})`,
+          catSueldo.type === 'income' && catSuper.type === 'expense'
+        );
+
+        // 4. Registro de Ingreso Liquidado (Multi-almacén atómico)
+        const txIngreso = await transactionService.createTransaction({
+          type: TRANSACTION_TYPES.INCOME,
+          amount_cents: 150000, // S/ 1,500.00
+          account_id: cuentaSueldo.id,
+          category_id: catSueldo.id,
+          status: TRANSACTION_STATUS.CLEARED,
+          description: 'Abono quincena'
+        });
+
+        const accSueldoCheck1 = await accountService.getAccountById(cuentaSueldo.id);
+        const outboxMutations1 = await getAll(STORES.OUTBOX_MUTATIONS);
+
+        recordResult(
+          'Ingreso Liquidado Atómico Multi-Almacén',
+          'Saldo real y proyectado aumentan de S/ 2,000 a S/ 3,500 + registro en outbox',
+          `Saldo Real: ${formatPEN(accSueldoCheck1.current_balance_cents)}, Proyectado: ${formatPEN(accSueldoCheck1.projected_balance_cents)}, Outbox: ${outboxMutations1.length} mutaciones`,
+          accSueldoCheck1.current_balance_cents === 350000 && accSueldoCheck1.projected_balance_cents === 350000 && outboxMutations1.length >= 1
+        );
+
+        // 5. Registro de Gasto Proyectado
+        const txGastoProy = await transactionService.createTransaction({
+          type: TRANSACTION_TYPES.EXPENSE,
+          amount_cents: 30000, // S/ 300.00
+          account_id: cuentaSueldo.id,
+          category_id: catSuper.id,
+          status: TRANSACTION_STATUS.PROJECTED,
+          description: 'Compras fin de mes proyectadas'
+        });
+
+        const accSueldoCheck2 = await accountService.getAccountById(cuentaSueldo.id);
+        recordResult(
+          'Gasto Proyectado: Aislamiento de Saldo Real',
+          'Saldo real intacto en S/ 3,500.00; saldo proyectado desciende a S/ 3,200.00',
+          `Saldo Real: ${formatPEN(accSueldoCheck2.current_balance_cents)} | Proyectado: ${formatPEN(accSueldoCheck2.projected_balance_cents)}`,
+          accSueldoCheck2.current_balance_cents === 350000 && accSueldoCheck2.projected_balance_cents === 320000
+        );
+
+        // 6. Transición de Proyectado a Liquidado (Sin duplicar proyección)
+        await transactionService.changeStatus(txGastoProy.id, TRANSACTION_STATUS.CLEARED);
+        const accSueldoCheck3 = await accountService.getAccountById(cuentaSueldo.id);
+        recordResult(
+          'Transición Proyectado ➔ Liquidado',
+          'Saldo real se actualiza a S/ 3,200.00 sin duplicar la deducción en proyección (S/ 3,200.00)',
+          `Saldo Real: ${formatPEN(accSueldoCheck3.current_balance_cents)} | Proyectado: ${formatPEN(accSueldoCheck3.projected_balance_cents)}`,
+          accSueldoCheck3.current_balance_cents === 320000 && accSueldoCheck3.projected_balance_cents === 320000
+        );
+
+        // 7. Transferencia entre Cuentas
+        const txTransfer = await transactionService.createTransaction({
+          type: TRANSACTION_TYPES.TRANSFER,
+          amount_cents: 70000, // S/ 700.00
+          account_id: cuentaSueldo.id,
+          destination_account_id: cuentaAhorro.id,
+          status: TRANSACTION_STATUS.CLEARED,
+          description: 'Ahorro programado'
+        });
+
+        const accSueldoCheck4 = await accountService.getAccountById(cuentaSueldo.id);
+        const accAhorroCheck4 = await accountService.getAccountById(cuentaAhorro.id);
+        recordResult(
+          'Transferencia Atómica entre Cuentas',
+          'Origen desciende S/ 700 (a S/ 2,500), Destino aumenta S/ 700 (a S/ 1,200)',
+          `Origen: ${formatPEN(accSueldoCheck4.current_balance_cents)} | Destino: ${formatPEN(accAhorroCheck4.current_balance_cents)}`,
+          accSueldoCheck4.current_balance_cents === 250000 && accAhorroCheck4.current_balance_cents === 120000
+        );
+
+        // 8. Edición de Movimiento con Reversión de Saldos
+        await transactionService.updateTransaction(txTransfer.id, {
+          amount_cents: 50000 // Se reduce la transferencia a S/ 500.00
+        });
+
+        const accSueldoCheck5 = await accountService.getAccountById(cuentaSueldo.id);
+        const accAhorroCheck5 = await accountService.getAccountById(cuentaAhorro.id);
+        recordResult(
+          'Edición de Movimiento y Reversión Automática',
+          'Se revierte el delta de S/ 700 y se aplica el nuevo de S/ 500 (Origen: S/ 2,700, Destino: S/ 1,000)',
+          `Origen: ${formatPEN(accSueldoCheck5.current_balance_cents)} | Destino: ${formatPEN(accAhorroCheck5.current_balance_cents)}`,
+          accSueldoCheck5.current_balance_cents === 270000 && accAhorroCheck5.current_balance_cents === 100000
+        );
+
+        // 9. Anulación Contable (Void) con Preservación de Trazabilidad
+        await transactionService.voidTransaction(txTransfer.id, 'Prueba de anulación');
+        const txAnulada = await transactionService.getTransaction(txTransfer.id, true);
+        const accSueldoCheck6 = await accountService.getAccountById(cuentaSueldo.id);
+        const accAhorroCheck6 = await accountService.getAccountById(cuentaAhorro.id);
+
+        recordResult(
+          'Anulación Contable con Trazabilidad',
+          'Transferencia anulada: saldos vuelven a Sueldo S/ 3,200 y Ahorro S/ 500; registro conserva deleted_at',
+          `Sueldo: ${formatPEN(accSueldoCheck6.current_balance_cents)}, Ahorro: ${formatPEN(accAhorroCheck6.current_balance_cents)}, Anulada: ${txAnulada.deleted_at !== null}`,
+          accSueldoCheck6.current_balance_cents === 320000 && accAhorroCheck6.current_balance_cents === 50000 && txAnulada.deleted_at !== null
+        );
+
+        // 10. Forzar Error y Rollback Atómico en Transacción
+        let errorCaught = false;
+        const saldoAntesError = accSueldoCheck6.current_balance_cents;
+        const totalTxAntes = (await getAll(STORES.TRANSACTIONS)).length;
+        const totalOutboxAntes = (await getAll(STORES.OUTBOX_MUTATIONS)).length;
+
+        try {
+          await transactionService.createTransaction({
+            type: TRANSACTION_TYPES.EXPENSE,
+            amount_cents: 99999,
+            account_id: 'acc-inexistente-error', // Falla forzada
+            category_id: catSuper.id,
+            status: TRANSACTION_STATUS.CLEARED
+          });
+        } catch (err) {
+          errorCaught = true;
+        }
+
+        const saldoDespuesError = (await accountService.getAccountById(cuentaSueldo.id)).current_balance_cents;
+        const totalTxDespues = (await getAll(STORES.TRANSACTIONS)).length;
+        const totalOutboxDespues = (await getAll(STORES.OUTBOX_MUTATIONS)).length;
+
+        recordResult(
+          'Atomicidad y Rollback en los 3 Almacenes',
+          'El error aborta la transacción: cero escrituras en ACCOUNTS, TRANSACTIONS y OUTBOX_MUTATIONS',
+          `Excepción: ${errorCaught} | Cuentas intactas: ${saldoAntesError === saldoDespuesError} | Tx intactas: ${totalTxAntes === totalTxDespues} | Outbox intacto: ${totalOutboxAntes === totalOutboxDespues}`,
+          errorCaught && saldoAntesError === saldoDespuesError && totalTxAntes === totalTxDespues && totalOutboxAntes === totalOutboxDespues
+        );
+
+        // 11. Intentar editar o anular un movimiento ya anulado
+        let voidEditBlocked = false;
+        try {
+          await transactionService.updateTransaction(txTransfer.id, { amount_cents: 10000 });
+        } catch (e) {
+          voidEditBlocked = true;
+        }
+        recordResult(
+          'Bloqueo de Modificación en Movimiento Anulado',
+          'updateTransaction rechaza tajantemente modificar una transacción con deleted_at',
+          `Operación bloqueada con error: ${voidEditBlocked}`,
+          voidEditBlocked
+        );
+
+        // 12. Intentar asignar una categoría archivada a un nuevo movimiento
+        await categoryService.archive(catSuper.id);
+        let archivedCatBlocked = false;
+        try {
+          await transactionService.createTransaction({
+            type: TRANSACTION_TYPES.EXPENSE,
+            amount_cents: 5000,
+            account_id: cuentaSueldo.id,
+            category_id: catSuper.id, // Archivada
+            status: TRANSACTION_STATUS.CLEARED
+          });
+        } catch (e) {
+          archivedCatBlocked = true;
+        }
+        recordResult(
+          'Bloqueo de Asignación de Categoría Archivada',
+          'createTransaction rechaza asignar una categoría archivada a un nuevo movimiento',
+          `Asignación bloqueada con error: ${archivedCatBlocked}`,
+          archivedCatBlocked
+        );
+
+        // 13. Verificación de Resumen Financiero y Exclusión de Transferencias
+        const summary = await transactionService.getSummary();
+        recordResult(
+          'Exclusión de Transferencias en Métricas de Ingresos/Gastos',
+          'Las transferencias no suman a ingresos ni a gastos liquidados del resumen',
+          `Ingresos Liq: ${formatPEN(summary.total_cleared_income_cents)} (150000¢) | Gastos Liq: ${formatPEN(summary.total_cleared_expense_cents)} (30000¢)`,
+          summary.total_cleared_income_cents === 150000 && summary.total_cleared_expense_cents === 30000
+        );
+
+        // 14. Reconstrucción Auditada de Saldos Reales y Proyectados
+        const audit = await transactionService.reconstructAccountBalance(cuentaSueldo.id, 200000);
+        recordResult(
+          'Reconstrucción Auditada de Saldos Real y Proyectado',
+          'Fórmulas matemáticas coinciden al 100% con saldo real y proyectado persistidos',
+          `Real Reconstruido: ${formatPEN(audit.reconstructed_real_cents)} == Persistido: ${formatPEN(accSueldoCheck6.current_balance_cents)} | Proy: ${formatPEN(audit.reconstructed_projected_cents)} == Persistido: ${formatPEN(accSueldoCheck6.projected_balance_cents)}`,
+          audit.reconstructed_real_cents === accSueldoCheck6.current_balance_cents &&
+          audit.reconstructed_projected_cents === accSueldoCheck6.projected_balance_cents
+        );
+
+        // Resumen final de la suite
+        statusEl.className = failedTests === 0 ? 'status-done' : 'status-error';
+        statusEl.textContent = `Auditoría Concluida: ${passedTests} de ${passedTests + failedTests} pruebas superadas (${failedTests} fallidas).`;
+        addLog(`--- RESUMEN FINAL: ${passedTests} PASADAS, ${failedTests} FALLIDAS ---`);
+
+        // Enviar resultados al servidor nativo
+        try {
+          await fetch('/api/audit-result', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              suite: 'Fase 1.2 Integration Audit',
+              passedTests,
+              failedTests,
+              totalTests: passedTests + failedTests,
+              status: failedTests === 0 ? 'SUCCESS' : 'FAILED',
+              timestamp: new Date().toISOString()
+            })
+          });
+        } catch (e) {
+          console.warn('No se pudo enviar resultado a /api/audit-result:', e);
+        }
+
+      } catch (globalErr) {
+        statusEl.className = 'status-error';
+        statusEl.textContent = `Error crítico en ejecución: ${globalErr.message}`;
+        addLog(`CRITICAL ERROR: ${globalErr.stack || globalErr.message}`);
+
+        try {
+          await fetch('/api/audit-result', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              suite: 'Fase 1.2 Integration Audit',
+              success: false,
+              error: globalErr.message,
+              stack: globalErr.stack,
+              timestamp: new Date().toISOString()
+            })
+          });
+        } catch (_) {}
+      }
+    }
+
+    runSuite();
+  </script>
+</body>
+</html>

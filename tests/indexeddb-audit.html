@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <title>Auditoría de IndexedDB - Mi Espacio 2027</title>
+  <style>
+    body { font-family: sans-serif; background: #0B0E14; color: #F8FAFC; padding: 2rem; }
+    h1 { color: #10B981; }
+    .pass { color: #10B981; font-weight: bold; }
+    .fail { color: #F43F5E; font-weight: bold; }
+    pre { background: #141820; padding: 1rem; border-radius: 8px; border: 1px solid #242C38; }
+  </style>
+</head>
+<body>
+  <h1>Auditoría Integral de IndexedDB</h1>
+  <div id="status">Ejecutando pruebas...</div>
+  <pre id="results"></pre>
+
+  <script type="module">
+    import { openDatabase, closeDatabase, getById, getAll, getByIndex, putItem, putBatch, deleteItem, executeTransaction, STORES } from '../src/database/db.js';
+    import { CURRENT_DB_VERSION } from '../src/database/schemas.js';
+    import { accountService } from '../src/modules/finances/services/account.service.js';
+    import { ACCOUNT_TYPES } from '../src/modules/finances/models/account.model.js';
+
+    const resultsEl = document.getElementById('results');
+    const statusEl = document.getElementById('status');
+    const logs = [];
+
+    function assert(condition, message) {
+      if (!condition) {
+        console.error(`[AUDIT FAIL] ❌ ${message}`);
+        throw new Error(message);
+      }
+      console.log(`[AUDIT PASS] ✔ ${message}`);
+      logs.push(`  ✔ ${message}`);
+    }
+
+    async function runAudit() {
+      try {
+        console.log('[AUDIT] --- INICIO AUDITORÍA INDEXEDDB ---');
+        logs.push('--- INICIO AUDITORÍA INDEXEDDB ---');
+
+        // 1. Apertura y creación de Stores
+        logs.push('\n[1/5] Verificación de Creación y Esquemas:');
+        const db = await openDatabase();
+        assert(db.name === 'MiEspacio2027_DB', 'Nombre de la base de datos coincide: MiEspacio2027_DB');
+        assert(db.version === CURRENT_DB_VERSION, `Versión de base de datos coincide: v${CURRENT_DB_VERSION}`);
+        
+        const expectedStores = [
+          STORES.ACCOUNTS, STORES.CATEGORIES, STORES.TRANSACTIONS, 
+          STORES.BUDGETS, STORES.DEBTS, STORES.DEBT_INSTALLMENTS,
+          STORES.SAVINGS_GOALS, STORES.OUTBOX_MUTATIONS, 
+          STORES.SYNC_CONFLICTS, STORES.SYSTEM_METADATA
+        ];
+        for (const store of expectedStores) {
+          assert(db.objectStoreNames.contains(store), `ObjectStore creado: "${store}"`);
+        }
+
+        // 2. Operaciones CRUD Completas
+        logs.push('\n[2/5] Verificación de Operaciones CRUD:');
+        const sampleAcc = {
+          id: 'acc-audit-1',
+          name: 'Cuenta Ahorros BCP',
+          type: 'bank_savings',
+          initial_balance_cents: 50000,
+          current_balance_cents: 50000,
+          is_active: true,
+          version: 1,
+          updated_at: new Date().toISOString()
+        };
+
+        // CREATE
+        await putItem(STORES.ACCOUNTS, sampleAcc);
+        assert(true, 'Registro creado exitosamente con putItem');
+
+        // READ
+        const readAcc = await getById(STORES.ACCOUNTS, 'acc-audit-1');
+        assert(readAcc !== null, 'Registro recuperado por clave primaria (getById)');
+        assert(readAcc.current_balance_cents === 50000, 'Importe en céntimos íntegro: 50000 céntimos (S/ 500.00)');
+
+        // UPDATE
+        readAcc.current_balance_cents = 75050; // S/ 750.50
+        readAcc.version = 2;
+        await putItem(STORES.ACCOUNTS, readAcc);
+        const updatedAcc = await getById(STORES.ACCOUNTS, 'acc-audit-1');
+        assert(updatedAcc.current_balance_cents === 75050, 'Registro actualizado exitosamente (75050 céntimos)');
+        assert(updatedAcc.version === 2, 'Control de versión incrementado a 2');
+
+        // DELETE
+        await deleteItem(STORES.ACCOUNTS, 'acc-audit-1');
+        const deletedAcc = await getById(STORES.ACCOUNTS, 'acc-audit-1');
+        assert(deletedAcc === null, 'Registro eliminado exitosamente (deleteItem devuelve null)');
+
+        // 3. Persistencia entre Cierres y Aperturas
+        logs.push('\n[3/5] Verificación de Persistencia tras Cierre de Conexión:');
+        const testPersistenceItem = { key: 'audit_test_persistence', val: 'valor_guardado_123', timestamp: Date.now() };
+        await putItem(STORES.SYSTEM_METADATA, testPersistenceItem);
+
+        // Cerramos la conexión activa
+        closeDatabase();
+        logs.push('  • Conexión a IndexedDB cerrada deliberadamente.');
+
+        // Reabrimos la base de datos
+        const dbReopened = await openDatabase();
+        assert(dbReopened !== null, 'Base de datos reabierta exitosamente.');
+        const persistedItem = await getById(STORES.SYSTEM_METADATA, 'audit_test_persistence');
+        assert(persistedItem !== null && persistedItem.val === 'valor_guardado_123', 'El dato persistió intacto tras cerrar y reabrir la base de datos.');
+        await deleteItem(STORES.SYSTEM_METADATA, 'audit_test_persistence');
+
+        // 4. Verificación de Índices
+        logs.push('\n[4/5] Verificación de Consultas por Índices:');
+        const tx1 = { id: 'tx-1', status: 'cleared', amount_cents: 1000, operation_date: '2026-11-23' };
+        const tx2 = { id: 'tx-2', status: 'projected', amount_cents: 2000, operation_date: '2026-11-24' };
+        const tx3 = { id: 'tx-3', status: 'cleared', amount_cents: 3000, operation_date: '2026-11-25' };
+        await putBatch(STORES.TRANSACTIONS, [tx1, tx2, tx3]);
+
+        const clearedTxs = await getByIndex(STORES.TRANSACTIONS, 'idx_tx_status', 'cleared');
+        assert(clearedTxs.length === 2, 'Consulta por índice "idx_tx_status" = "cleared" recuperó exactamente 2 registros.');
+        const projectedTxs = await getByIndex(STORES.TRANSACTIONS, 'idx_tx_status', 'projected');
+        assert(projectedTxs.length === 1 && projectedTxs[0].id === 'tx-2', 'Consulta por índice recuperó el registro proyectado.');
+        
+        await deleteItem(STORES.TRANSACTIONS, 'tx-1');
+        await deleteItem(STORES.TRANSACTIONS, 'tx-2');
+        await deleteItem(STORES.TRANSACTIONS, 'tx-3');
+
+        // 5. Verificación de Atomicidad y Rollback en Transacciones
+        logs.push('\n[5/5] Verificación de Atomicidad y Rollback ante Error:');
+        try {
+          await executeTransaction([STORES.SYSTEM_METADATA], 'readwrite', (tx) => {
+            const store = tx.objectStore(STORES.SYSTEM_METADATA);
+            store.put({ key: 'item_atomico_temporal', val: 'no_debe_quedar' });
+            // Forzar abort intencional
+            throw new Error('Error simulado para comprobar rollback');
+          });
+        } catch (err) {
+          logs.push('  • Excepción simulada capturada durante la transacción.');
+        }
+
+        const leakedItem = await getById(STORES.SYSTEM_METADATA, 'item_atomico_temporal');
+        assert(leakedItem === null, 'La transacción abortada aplicó rollback automático: Cero datos parcialmente guardados.');
+
+        // 6. Verificación Integral de Cuentas (Fase 1.1) sobre IndexedDB
+        logs.push('\n[6/6] Verificación Integral de Cuentas y Saldos (Fase 1.1):');
+        const nuevaCuenta = await accountService.create({
+          name: 'BCP Sueldo Auditoría',
+          type: ACCOUNT_TYPES.BANK_CHECKING,
+          initial_balance_cents: 150020 // S/ 1,500.20
+        });
+        assert(nuevaCuenta.id && nuevaCuenta.current_balance_cents === 150020, 'Cuenta creada y persistida en IndexedDB con 150020 céntimos');
+
+        const cuentasActivas = await accountService.getAccounts(false);
+        const cuentaRecuperada = cuentasActivas.find(c => c.id === nuevaCuenta.id);
+        assert(cuentaRecuperada !== undefined, 'Cuenta recuperada mediante accountService');
+        assert(cuentaRecuperada.available_balance_cents === 150020, 'Saldo disponible calculado coincide exactamente con saldo contable');
+
+        // Editar
+        const cuentaEditada = await accountService.update(nuevaCuenta.id, { name: 'BCP Sueldo Principal' });
+        assert(cuentaEditada.name === 'BCP Sueldo Principal', 'Nombre de cuenta actualizado');
+        assert(cuentaEditada.version === 2, 'Versión de concurrencia incrementada a 2');
+
+        // Archivar y desarchivar
+        await accountService.archive(nuevaCuenta.id);
+        const trasArchivar = await accountService.getAccounts(false);
+        assert(!trasArchivar.some(c => c.id === nuevaCuenta.id), 'Cuenta archivada excluida de la vista activa');
+        await accountService.unarchive(nuevaCuenta.id);
+        const trasDesarchivar = await accountService.getAccounts(false);
+        assert(trasDesarchivar.some(c => c.id === nuevaCuenta.id), 'Cuenta desarchivada vuelve a lista activa');
+
+        // Limpiar cuenta de prueba con soft delete
+        await accountService.delete(nuevaCuenta.id);
+        const trasEliminar = await accountService.getAccounts(true);
+        assert(!trasEliminar.some(c => c.id === nuevaCuenta.id), 'Cuenta eliminada lógicamente no figura en consultas de cuentas');
+
+        logs.push('\n--- AUDITORÍA FINALIZADA CON ÉXITO: 100% PRUEBAS PASADAS ---');
+        statusEl.innerHTML = '<span class="pass">✔ TODAS LAS PRUEBAS DE INDEXEDDB SUPERADAS CON ÉXITO</span>';
+        resultsEl.textContent = logs.join('\n');
+        window.auditResults = { success: true, logs };
+
+        // Enviar resultados al servidor local para registro formal
+        try {
+          await fetch('/api/audit-result', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ success: true, timestamp: new Date().toISOString(), logs })
+          });
+        } catch (e) {
+          console.warn('No se pudo enviar resultado al servidor local:', e);
+        }
+      } catch (err) {
+        logs.push(`\n❌ ERROR EN AUDITORÍA: ${err.message}`);
+        statusEl.innerHTML = `<span class="fail">❌ FALLO EN AUDITORÍA: ${err.message}</span>`;
+        resultsEl.textContent = logs.join('\n');
+        window.auditResults = { success: false, error: err.message, logs };
+
+        try {
+          await fetch('/api/audit-result', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ success: false, error: err.message, timestamp: new Date().toISOString(), logs })
+          });
+        } catch (e) {}
+      }
+    }
+
+    runAudit();
+  </script>
+</body>
+</html>

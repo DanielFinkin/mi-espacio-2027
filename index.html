@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="theme-color" content="#0B0E14">
+  <meta name="description" content="Mi Espacio 2027 - Plataforma personal de finanzas, deudas, presupuestos y metas offline-first.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Mi Espacio 2027</title>
+
+  <!-- Favicon e Iconografía PWA -->
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <link rel="manifest" href="./manifest.json">
+
+  <!-- Estilos del Sistema de Diseño Oscuro -->
+  <link rel="stylesheet" href="./src/assets/css/base.css">
+  <link rel="stylesheet" href="./src/assets/css/components.css">
+  <link rel="stylesheet" href="./src/assets/css/layout.css">
+</head>
+<body>
+
+  <div class="app-layout">
+    <!-- 1. Barra Lateral de Navegación (Desktop) -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon" id="brand-icon-el">E</div>
+        <div>
+          <h1 class="brand-title" id="brand-title-el">Mi Espacio</h1>
+          <span class="brand-badge" id="brand-badge-el">2027 • App Local</span>
+        </div>
+      </div>
+
+      <nav class="nav-menu" aria-label="Navegación principal">
+        <a href="#/dashboard" class="nav-item active" data-route="dashboard">
+          <span class="nav-item-icon">📊</span>
+          <span>Inicio</span>
+        </a>
+        <a href="#/finances" class="nav-item" data-route="finances">
+          <span class="nav-item-icon">💰</span>
+          <span>Finanzas</span>
+        </a>
+        <a href="#/finances?tab=debts" class="nav-item" data-route="debts">
+          <span class="nav-item-icon">🤝</span>
+          <span>Deudas y Cuotas</span>
+        </a>
+        <a href="#/finances?tab=budgets" class="nav-item" data-route="budgets">
+          <span class="nav-item-icon">📈</span>
+          <span>Presupuestos</span>
+        </a>
+        <a href="#/goals" class="nav-item" data-route="goals">
+          <span class="nav-item-icon">🎯</span>
+          <span>Metas</span>
+        </a>
+        <a href="#/settings" class="nav-item" data-route="settings">
+          <span class="nav-item-icon">⚙️</span>
+          <span>Ajustes y Respaldo</span>
+        </a>
+      </nav>
+    </aside>
+
+    <!-- 2. Área Central de Trabajo -->
+    <div class="main-wrapper">
+      <header class="app-header">
+        <h2 id="header-page-title" class="page-title">Panel General</h2>
+        <div class="sync-indicator">
+          <span class="sync-dot offline-local" title="Almacenamiento 100% en IndexedDB local"></span>
+          <span id="sync-status-text">Modo Local (IndexedDB)</span>
+        </div>
+      </header>
+
+      <!-- Viewport donde se renderizan los módulos -->
+      <main id="app-view" class="content-viewport">
+        <!-- Contenido dinámico cargado por el enrutador -->
+      </main>
+    </div>
+
+    <!-- 3. Barra Inferior de Navegación (Mobile / PWA) -->
+    <nav class="bottom-nav" aria-label="Navegación móvil">
+      <a href="#/dashboard" class="bottom-nav-item active" data-route="dashboard">
+        <span>📊</span>
+        <span>Inicio</span>
+      </a>
+      <a href="#/finances" class="bottom-nav-item" data-route="finances">
+        <span>💰</span>
+        <span>Finanzas</span>
+      </a>
+      <a href="#/goals" class="bottom-nav-item" data-route="goals">
+        <span>🎯</span>
+        <span>Metas</span>
+      </a>
+      <a href="#/settings" class="bottom-nav-item" data-route="settings">
+        <span>⚙️</span>
+        <span>Ajustes</span>
+      </a>
+    </nav>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
