@@ -8,6 +8,7 @@ import { renderDashboard } from './modules/dashboard/dashboard.view.js';
 import { renderFinances } from './modules/finances/finances.view.js';
 import { renderGoalsSection } from './modules/finances/components/goals.view.js';
 import { renderSettings } from './modules/settings/settings.view.js';
+import { syncService } from './sync/sync.service.js';
 import { eventBus } from './core/events.js';
 
 // Capturar evento de instalación PWA para botón en Ajustes
@@ -62,10 +63,36 @@ async function applyWorkspaceBranding() {
 }
 
 /**
+ * Actualiza el indicador visual de sincronización en la cabecera.
+ */
+function renderSyncHeaderIndicator(status) {
+  const syncStatusText = document.getElementById('sync-status-text');
+  const syncDot = document.querySelector('.sync-dot');
+  if (!syncStatusText || !syncDot) return;
+
+  if (!status || status.state === 'local') {
+    syncStatusText.textContent = navigator.onLine ? 'Modo Local (Conectar Nube)' : 'Modo Local (Offline)';
+    syncDot.className = 'sync-dot offline-local';
+  } else if (status.state === 'syncing') {
+    syncStatusText.textContent = 'Sincronizando...';
+    syncDot.className = 'sync-dot online-synced';
+  } else if (status.state === 'synced') {
+    syncStatusText.textContent = 'Nube Sincronizada';
+    syncDot.className = 'sync-dot online-synced';
+  } else if (status.state === 'offline') {
+    syncStatusText.textContent = 'Offline (Pendiente Sync)';
+    syncDot.className = 'sync-dot offline-local';
+  } else if (status.state === 'error') {
+    syncStatusText.textContent = 'Error de Sync (Reintentar)';
+    syncDot.className = 'sync-dot offline-local';
+  }
+}
+
+/**
  * Inicialización de la aplicación
  */
 async function bootstrap() {
-  console.info('[Mi Espacio 2027] Iniciando aplicación en modo Local-First...');
+  console.info('[Mi Espacio 2027] Iniciando aplicación en modo Local-First + Cloud Sync...');
 
   try {
     await openDatabase();
@@ -76,6 +103,21 @@ async function bootstrap() {
   }
 
   eventBus.on('profile:changed', applyWorkspaceBranding);
+  eventBus.on('sync:state', renderSyncHeaderIndicator);
+
+  // Permitir clic en el indicador de cabecera para ir a Sincronización o forzar sync
+  const syncIndicator = document.querySelector('.sync-indicator');
+  if (syncIndicator) {
+    syncIndicator.style.cursor = 'pointer';
+    syncIndicator.title = 'Haz clic para sincronizar o configurar tu cuenta en la nube';
+    syncIndicator.addEventListener('click', () => {
+      if (syncService.getStatus().isAuthenticated) {
+        syncService.syncAll().catch(() => {});
+      } else {
+        window.location.hash = '#/settings';
+      }
+    });
+  }
 
   // Registrar Service Worker con ruta relativa (compatible con GitHub Pages y subcarpetas)
   if ('serviceWorker' in navigator && window.location.protocol !== 'file:') {
@@ -88,23 +130,9 @@ async function bootstrap() {
   const router = new Router(routes, 'app-view', 'header-page-title');
   router.init();
 
-  // Monitor de Conectividad Local
-  const syncStatusText = document.getElementById('sync-status-text');
-  const syncDot = document.querySelector('.sync-dot');
-
-  function updateNetworkStatus() {
-    if (navigator.onLine) {
-      if (syncStatusText) syncStatusText.textContent = 'Modo Local (Red activa)';
-      if (syncDot) syncDot.className = 'sync-dot online-synced';
-    } else {
-      if (syncStatusText) syncStatusText.textContent = 'Modo Local (Offline activo)';
-      if (syncDot) syncDot.className = 'sync-dot offline-local';
-    }
-  }
-
-  window.addEventListener('online', updateNetworkStatus);
-  window.addEventListener('offline', updateNetworkStatus);
-  updateNetworkStatus();
+  // Iniciar motor de sincronización automática con Supabase
+  syncService.startAutoSync();
+  renderSyncHeaderIndicator(syncService.getStatus());
 
   console.info('[Mi Espacio 2027] Aplicación lista.');
 }

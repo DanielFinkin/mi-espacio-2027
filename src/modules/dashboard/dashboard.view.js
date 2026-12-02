@@ -14,6 +14,7 @@ import { formatPEN } from '../../core/money.js';
 import { TRANSACTION_TYPES, TRANSACTION_STATUS } from '../finances/models/transaction.model.js';
 import { BUDGET_ALERT_LEVELS } from '../finances/models/budget.model.js';
 import { DEBT_TYPES } from '../finances/models/debt.model.js';
+import { syncService } from '../../sync/sync.service.js';
 import { eventBus } from '../../core/events.js';
 
 export function renderDashboard() {
@@ -66,17 +67,28 @@ export function renderDashboard() {
         budgetBadgeLabel = '⚠️ Alerta (≥70%)';
       }
 
+      const syncStatus = syncService.getStatus();
+
       container.innerHTML = `
         <div style="display: flex; flex-direction: column; gap: var(--space-6);">
           
           <!-- Banner de Estado de la Aplicación -->
-          <div class="card" style="border-left: 4px solid var(--color-income);">
-            <div class="card-header" style="margin-bottom: var(--space-2);">
+          <div class="card" style="border-left: 4px solid ${syncStatus.isAuthenticated ? 'var(--color-income)' : 'var(--color-primary)'};">
+            <div class="card-header" style="margin-bottom: var(--space-2); flex-wrap: wrap; gap: var(--space-2);">
               <span class="card-title">Mi Espacio 2027 • Plataforma Financiera</span>
-              <span class="badge badge-income">Local-First PWA Activa</span>
+              <div style="display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap;">
+                <span class="badge ${syncStatus.isAuthenticated ? 'badge-income' : 'badge-projected'}">
+                  ${syncStatus.isAuthenticated ? `☁️ Sincronizado (${escapeHtml(syncStatus.user?.email || '')})` : 'Local-First PWA'}
+                </span>
+                ${!syncStatus.isAuthenticated ? `
+                  <a href="#/settings" class="btn btn-primary btn-sm" style="font-size: 0.75rem;">
+                    ☁️ Conectar Celular ↔ Web
+                  </a>
+                ` : ''}
+              </div>
             </div>
             <p style="color: var(--text-secondary); font-size: 0.95rem; margin: 0;">
-              Cuentas, movimientos liquidados y proyectados, presupuestos mensuales, deudas con cuotas atómicas y metas de ahorro operando 100% en IndexedDB con precisión de céntimos enteros.
+              Cuentas, movimientos liquidados y proyectados, presupuestos mensuales, deudas con cuotas atómicas y metas de ahorro operando offline en IndexedDB${syncStatus.isAuthenticated ? ' con sincronización automática en la nube (Supabase)' : ''}.
             </p>
           </div>
 
@@ -444,6 +456,7 @@ export function renderDashboard() {
   eventBus.on('categories:changed', () => { if (document.body.contains(container)) loadDashboard(); });
   eventBus.on('debts:changed', () => { if (document.body.contains(container)) loadDashboard(); });
   eventBus.on('goals:changed', () => { if (document.body.contains(container)) loadDashboard(); });
+  eventBus.on('sync:state', () => { if (document.body.contains(container)) loadDashboard(); });
 
   loadDashboard();
   return container;

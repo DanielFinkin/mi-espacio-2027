@@ -2,7 +2,7 @@
  * Mi Espacio 2027 - Service Worker (PWA Offline-First compatible con GitHub Pages y rutas relativas)
  */
 
-const CACHE_NAME = 'mi-espacio-2027-v2';
+const CACHE_NAME = 'mi-espacio-2027-v3';
 
 const APP_SHELL_ASSETS = [
   './',

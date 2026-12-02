@@ -15,6 +15,7 @@ import { CATEGORY_TYPES } from '../finances/models/category.model.js';
 import { TRANSACTION_TYPES, TRANSACTION_STATUS } from '../finances/models/transaction.model.js';
 import { DEBT_TYPES, DEBT_SUBTYPES } from '../finances/models/debt.model.js';
 import { centsToDecimalString } from '../../core/money.js';
+import { syncService } from '../../sync/sync.service.js';
 import { eventBus } from '../../core/events.js';
 
 const BACKUP_STORES = [
@@ -78,6 +79,10 @@ export function renderSettings() {
 
     const canInstallPwa = Boolean(window.__miEspacioInstallPrompt);
     const isStandalone = window.matchMedia && window.matchMedia('(display-mode: standalone)').matches;
+    const syncStatus = syncService.getStatus();
+    const lastSyncLabel = syncStatus.lastSyncAt
+      ? new Date(syncStatus.lastSyncAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+      : 'Pendiente';
 
     container.innerHTML = `
       <div style="display: flex; flex-direction: column; gap: var(--space-5);">
@@ -87,6 +92,49 @@ export function renderSettings() {
             <span style="font-size: 0.9rem; color: var(--text-primary);">${statusMessage.text}</span>
           </div>
         ` : ''}
+
+        <!-- Tarjeta Principal: Sincronización en la Nube Celular <-> PC (Supabase) -->
+        <div class="card" style="border-left: 4px solid ${syncStatus.isAuthenticated ? 'var(--color-income)' : 'var(--color-primary)'};">
+          <div class="card-header">
+            <span class="card-title">☁️ Sincronización en la Nube (Celular ↔ Web)</span>
+            <span class="badge ${syncStatus.isAuthenticated ? 'badge-income' : 'badge-projected'}">
+              ${syncStatus.isAuthenticated ? (syncStatus.state === 'syncing' ? 'Sincronizando...' : 'Conectado') : 'Sin sesión'}
+            </span>
+          </div>
+
+          ${syncStatus.isAuthenticated ? `
+            <p style="color: var(--text-secondary); font-size: 0.9rem; margin-top: 0;">
+              Sesión activa como <strong>${syncStatus.user?.email || 'Usuario'}</strong>.
+              Todo lo que crees o edites en tu celular o PC se sincroniza automáticamente con tu bóveda privada (RLS).
+            </p>
+            <div style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: var(--space-4);">
+              Estado: <strong>${syncStatus.state}</strong> • Última sincronización: <strong>${lastSyncLabel}</strong>
+              ${syncStatus.lastError ? `<div style="color: var(--color-expense); margin-top: 4px;">Detalle: ${syncStatus.lastError}</div>` : ''}
+            </div>
+            <div style="display: flex; gap: var(--space-3); flex-wrap: wrap;">
+              <button id="btn-sync-now" class="btn btn-primary btn-sm">🔄 Sincronizar Ahora</button>
+              <button id="btn-cloud-logout" class="btn btn-secondary btn-sm" style="color: var(--color-expense);">🚪 Cerrar Sesión</button>
+            </div>
+          ` : `
+            <p style="color: var(--text-secondary); font-size: 0.9rem; margin-top: 0;">
+              Inicia sesión o crea tu cuenta privada (gratis) con el mismo correo y contraseña en tu <strong>celular</strong> y tu <strong>PC</strong> para sincronizar automáticamente cuentas, movimientos, presupuestos, deudas y metas.
+            </p>
+            <form id="form-cloud-auth" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: var(--space-3); align-items: end;">
+              <div class="form-group" style="margin-bottom: 0;">
+                <label class="form-label" for="cloud-email">Correo electrónico</label>
+                <input type="email" id="cloud-email" class="form-input" placeholder="tu@correo.com" required autocomplete="email">
+              </div>
+              <div class="form-group" style="margin-bottom: 0;">
+                <label class="form-label" for="cloud-password">Contraseña (mín. 6 caracteres)</label>
+                <input type="password" id="cloud-password" class="form-input" placeholder="••••••••" minlength="6" required autocomplete="current-password">
+              </div>
+              <div style="display: flex; gap: var(--space-2); flex-wrap: wrap;">
+                <button type="submit" id="btn-cloud-signin" data-auth-mode="signin" class="btn btn-primary btn-sm" style="height: 44px;">🔐 Iniciar Sesión</button>
+                <button type="button" id="btn-cloud-signup" class="btn btn-secondary btn-sm" style="height: 44px;">✨ Crear Cuenta</button>
+              </div>
+            </form>
+          `}
+        </div>
 
         <!-- Tarjeta 0: Personalizar Espacio (Editable) -->
         <div class="card">
@@ -209,6 +257,74 @@ export function renderSettings() {
   }
 
   function bindEvents() {
+    // Eventos de Autenticación y Sincronización Cloud (Supabase)
+    container.querySelector('#form-cloud-auth')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const email = container.querySelector('#cloud-email')?.value?.trim();
+      const password = container.querySelector('#cloud-password')?.value;
+      if (!email || !password) return;
+      try {
+        statusMessage = { type: 'success', text: 'Iniciando sesión y sincronizando con la nube...' };
+        loadAndRender();
+        await syncService.signIn(email, password);
+        statusMessage = { type: 'success', text: `¡Sesión iniciada como ${email}! Tus datos ya están sincronizados.` };
+        loadAndRender();
+      } catch (err) {
+        statusMessage = { type: 'error', text: `No se pudo iniciar sesión: ${err.message}` };
+        loadAndRender();
+      }
+    });
+
+    container.querySelector('#btn-cloud-signup')?.addEventListener('click', async () => {
+      const email = container.querySelector('#cloud-email')?.value?.trim();
+      const password = container.querySelector('#cloud-password')?.value;
+      if (!email || !password || password.length < 6) {
+        statusMessage = { type: 'error', text: 'Ingresa un correo válido y una contraseña de al menos 6 caracteres.' };
+        loadAndRender();
+        return;
+      }
+      try {
+        statusMessage = { type: 'success', text: 'Creando cuenta segura en Supabase...' };
+        loadAndRender();
+        const res = await syncService.signUp(email, password);
+        if (res.requiresEmailConfirmation) {
+          statusMessage = {
+            type: 'success',
+            text: `¡Cuenta creada para ${email}! Revisa tu correo para confirmar el enlace y luego haz clic en "Iniciar Sesión".`
+          };
+        } else {
+          statusMessage = {
+            type: 'success',
+            text: `¡Cuenta creada e iniciada como ${email}! Ya puedes iniciar sesión con este mismo correo en tu celular.`
+          };
+        }
+        loadAndRender();
+      } catch (err) {
+        statusMessage = { type: 'error', text: `Error al crear cuenta: ${err.message}` };
+        loadAndRender();
+      }
+    });
+
+    container.querySelector('#btn-sync-now')?.addEventListener('click', async () => {
+      try {
+        const res = await syncService.syncAll();
+        statusMessage = {
+          type: 'success',
+          text: `Sincronización completada (↑ ${res.pushed} enviados, ↓ ${res.pulled} recibidos).`
+        };
+        loadAndRender();
+      } catch (err) {
+        statusMessage = { type: 'error', text: `Error al sincronizar: ${err.message}` };
+        loadAndRender();
+      }
+    });
+
+    container.querySelector('#btn-cloud-logout')?.addEventListener('click', async () => {
+      await syncService.signOut();
+      statusMessage = { type: 'success', text: 'Sesión cerrada. Tus datos locales en este dispositivo se conservan intactos.' };
+      loadAndRender();
+    });
+
     container.querySelector('#form-workspace-profile')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       try {
