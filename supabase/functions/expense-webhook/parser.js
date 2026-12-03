@@ -197,6 +197,45 @@ export function extractOperationCodes(text) {
       }
     }
   }
+
+  // Fallback para OCR en 2 columnas (Android ML Kit lee primero todas las etiquetas y luego los valores):
+  // 1) UUIDs de transacción (Lemon Cash) en cualquier línea
+  const uuidRegex = /\b([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/gi;
+  let um;
+  while ((um = uuidRegex.exec(text)) !== null) {
+    const u = um[1].toUpperCase();
+    if (!seen.has(u)) {
+      seen.add(u);
+      found.push(u);
+    }
+  }
+
+  // 2) Números largos de operación (16-32 dígitos en línea propia, ej. Lemon Cash 26 dígitos)
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  for (const line of lines) {
+    if (/^\d{16,32}$/.test(line) && !seen.has(line)) {
+      seen.add(line);
+      found.push(line);
+    }
+  }
+
+  // 3) Si hay etiqueta "Nro. de operación" / "Código de operación" pero el valor cayó 2-5 líneas después por 2 columnas
+  if (found.length === 0) {
+    const opLabelIdx = lines.findIndex((l) =>
+      /(?:c[oó]d(?:igo)?\.?\s*(?:de\s*)?operaci[oó]n|n(?:ro\.?|[uú]mero|\.?[°ºo.])?\s*(?:de\s*)?operaci[oó]n)/i.test(l)
+    );
+    if (opLabelIdx !== -1) {
+      for (let i = opLabelIdx + 1; i < Math.min(lines.length, opLabelIdx + 6); i++) {
+        const line = lines[i];
+        if (/^\d{6,14}$/.test(line) && !/^9\d{8}$/.test(line) && !seen.has(line)) {
+          seen.add(line);
+          found.push(line);
+          break;
+        }
+      }
+    }
+  }
+
   return found;
 }
 
@@ -370,7 +409,9 @@ export function detectDestinationAccount(rawText, originKey, explicitDestination
 
   // 2. Regla exacta de número terminado en 707
   if (has707) {
-    const mentionsLemonInDest = /\b(?:lemon|dale)\b/i.test(destNorm);
+    const mentionsLemonInDest =
+      /\b(?:lemon|dale)\b/i.test(destNorm) ||
+      (originKey !== SUPPORTED_ACCOUNTS.LEMON_CASH && /\bdale\b/i.test(fullNorm));
     const mentionsYapeInDest = /\byape\b/i.test(destNorm);
     const mentionsPlinOrBbvaInDest = /\b(?:plin|bbva)\b/i.test(destNorm);
 
@@ -410,10 +451,10 @@ export function detectDestinationAccount(rawText, originKey, explicitDestination
     return SUPPORTED_ACCOUNTS.YAPE;
   }
 
-  // 5. Si el origen SÍ es Yape, buscar qué otro banco aparece en contexto destino
+  // 5. Si el origen SÍ es Yape, buscar qué otro banco aparece en contexto destino (o "Dale" en cualquier parte del comprobante Yape)
+  if (/\b(?:lemon|dale)\b/i.test(destNorm) || /\bdale\b/i.test(fullNorm)) return SUPPORTED_ACCOUNTS.LEMON_CASH;
   if (/\binterbank\b/i.test(destNorm)) return SUPPORTED_ACCOUNTS.INTERBANK;
   if (/\bbbva\b|\bplin\b/i.test(destNorm)) return SUPPORTED_ACCOUNTS.BBVA;
-  if (/\b(?:lemon|dale)\b/i.test(destNorm)) return SUPPORTED_ACCOUNTS.LEMON_CASH;
 
   return null;
 }
@@ -479,6 +520,7 @@ export function extractRecipientFromOcr(rawText) {
   const amountLineIdx = lines.findIndex((l) => /(?:S\s*\/\.?|PEN)\s*[0-9]/i.test(l));
   if (amountLineIdx !== -1) {
     for (let i = amountLineIdx + 1; i < Math.min(lines.length, amountLineIdx + 6); i++) {
+      if (isBoilerplateLine(lines[i])) continue;
       const candidate = cleanMerchantLine(lines[i]);
       if (candidate && !isBoilerplateLine(candidate)) {
         return { recipient: candidate, recipientSection: lines[i] };
@@ -503,8 +545,9 @@ function isBoilerplateLine(line) {
   if (/^\d{1,2}\s+(?:ene|feb|mar|abr|may|jun|jul|ago|sep|set|oct|nov|dic)/i.test(norm)) return true;
   if (/^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}/.test(norm)) return true;
   if (/^\d{1,2}:\d{2}/.test(norm)) return true;
+  if (/^\d+(?:[.,\s\-]\d+)*$/.test(norm)) return true;
   if (PHONE_892_REGEX.test(line) || PHONE_707_REGEX.test(line)) return true;
-  if (/^(?:s\/|pen|usd|\d+[.,]\d+|\*+\d+|cci|cuenta\s+origen|destino|enviado\s+por|remitente|persona\s+destinataria|destinatario|nombre|nombre\s+completo|constancia\s+de\s+envio|id\s+de\s+(?:la\s+)?transaccion|id\s+de\s+operacion|n(?:ro|\.?[°ºo.])?\s*de\s*operaci.*|codigo\s+de\s+operaci.*|codigo\s+de\s+seguridad|compartir|volver|ir\s+al\s+inicio|operacion\s+exitosa|pago\s+exitoso|transferencia\s+exitosa|enviado|gratis|sin\s+comision|yape|plin|lemon|lemon\s+cash|dale|bbva|interbank)$/i.test(norm)) {
+  if (/^(?:s\/|pen|usd|\d+[.,]\d+|\*+\d+|cci|cuenta\s+origen|destino|enviado\s+por|remitente|persona\s+destinataria|destinatario|nombre|nombre\s+completo|constancia\s+de\s+envio|fecha\s+y\s+hora|comision|tipo\s+de\s+operacion|datos\s+de\s+la\s+operacion|id\s+de\s+(?:la\s+)?transaccion|id\s+de\s+operacion|n(?:ro\.?|[uú]mero|\.?[°ºo.])?\s*(?:de\s*)?(?:operaci|celular|cuenta|comprobante|transacci).*|codigo\s+de\s+operaci.*|codigo\s+de\s+seguridad|compartir|volver|ir\s+al\s+inicio|operacion\s+exitosa|pago\s+exitoso|transferencia\s+exitosa|enviado|gratis|sin\s+comision|yape|yapeaste!?|¡yapeaste!?|plin|lemon|lemon\s+cash|dale|bbva|interbank)$/i.test(norm)) {
     return true;
   }
   return false;

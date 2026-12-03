@@ -486,4 +486,52 @@ Pagaste USD 15.00 en Amazon`
     assert.equal(lemonLogoBottom.destination_account_key, SUPPORTED_ACCOUNTS.YAPE);
     assert.equal(lemonLogoBottom.amount_cents, 100);
   });
+
+  it('11. comprobante real Yape -> Dale en orden OCR de 2 columnas (Destino seguido de Nro. de operación, luego *** *** 707, Dale y código)', () => {
+    const yapeToDaleTwoCols = parseOcrSharePayload({
+      source: 'ocr_share',
+      text: [
+        '¡Yapeaste!',
+        'S/ 1',
+        'Daniel Elías Diaz',
+        '03 dic. 2026 - 04:01 a. m.',
+        'Nro. de celular',
+        'Destino',
+        'Nro. de operación',
+        '*** *** 707',
+        'Dale',
+        '04829173'
+      ]
+    });
+
+    assert.equal(yapeToDaleTwoCols.ok, true);
+    assert.equal(yapeToDaleTwoCols.kind, OPERATION_KINDS.TRANSFER, 'Debe ser Transferencia Liquidada, NO gasto');
+    assert.equal(yapeToDaleTwoCols.source_account_key, SUPPORTED_ACCOUNTS.YAPE, 'Origen debe ser Yape');
+    assert.equal(yapeToDaleTwoCols.destination_account_key, SUPPORTED_ACCOUNTS.LEMON_CASH, 'Destino debe ser Lemon Cash (Dale)');
+    assert.equal(yapeToDaleTwoCols.amount_cents, 100);
+    assert.equal(yapeToDaleTwoCols.operation_code, '04829173');
+    assert.equal(yapeToDaleTwoCols.description, 'Transferencia Yape → Lemon Cash (OCR)');
+
+    // Variante donde Daniel aparece antes del monto y sin código de operación visible
+    const yapeToDaleNoOp = parseOcrSharePayload({
+      source: 'ocr_share',
+      text: [
+        '¡Yapeaste!',
+        'Daniel Elías Diaz',
+        'S/ 1',
+        'Nro. de celular',
+        'Destino',
+        'Nro. de operación',
+        '*** *** 707',
+        'Dale'
+      ]
+    });
+
+    assert.equal(yapeToDaleNoOp.ok, true);
+    assert.equal(yapeToDaleNoOp.kind, OPERATION_KINDS.TRANSFER);
+    assert.equal(yapeToDaleNoOp.source_account_key, SUPPORTED_ACCOUNTS.YAPE);
+    assert.equal(yapeToDaleNoOp.destination_account_key, SUPPORTED_ACCOUNTS.LEMON_CASH);
+    assert.equal(yapeToDaleNoOp.amount_cents, 100);
+    assert.equal(yapeToDaleNoOp.operation_code, null);
+  });
 });
