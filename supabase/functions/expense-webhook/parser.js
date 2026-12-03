@@ -6,8 +6,8 @@
  *  2. Transferencias entre cuentas propias (destinatario = Daniel Elías Díaz Chunga / variantes):
  *     • Número terminado en 892 (ej. *** *** 892 + Plin o Interbank) -> destino Interbank
  *     • Número terminado en 707 + Yape (ej. ... ... 707 - Yape)      -> destino Yape
- *     • Número terminado en 707 + Lemon                              -> destino Lemon Cash
- *     • Número terminado en 707 + Plin o BBVA (sin Yape ni Lemon)    -> destino BBVA SUELDO
+ *     • Número terminado en 707 + Lemon / Dale                       -> destino Lemon Cash
+ *     • Número terminado en 707 + Plin o BBVA (sin Yape ni Lemon/Dale) -> destino BBVA SUELDO
  *  3. Comidas y gastos diarios (expense):
  *     Destinatario comercio/tercero -> Gasto Liquidado desde cuenta emisora con categoría
  *     Alimentación y Supermercado por defecto (o categoría del comercio) y antiduplicado.
@@ -197,7 +197,7 @@ export function extractOperationCode(text) {
 export function resolveAccountKeyFromHint(hint) {
   if (!hint || typeof hint !== 'string') return null;
   const low = normalizeForMatch(hint).toLowerCase();
-  if (low.includes('lemon')) return SUPPORTED_ACCOUNTS.LEMON_CASH;
+  if (low.includes('lemon') || /\bdale\b/i.test(low)) return SUPPORTED_ACCOUNTS.LEMON_CASH;
   if (low.includes('bbva') || low.includes('lukita')) return SUPPORTED_ACCOUNTS.BBVA;
   if (low.includes('interbank')) return SUPPORTED_ACCOUNTS.INTERBANK;
   if (low.includes('yape')) return SUPPORTED_ACCOUNTS.YAPE;
@@ -238,7 +238,7 @@ export function detectOriginAccount(rawText, explicitOrigin = null) {
     const normLine = normalizeForMatch(line).toLowerCase();
     if (/\binterbank\b|\bcuenta\s+simple\b/i.test(normLine)) return SUPPORTED_ACCOUNTS.INTERBANK;
     if (/\bbbva\b|\bcuenta\s+sueldo\b|\blukita\b/i.test(normLine)) return SUPPORTED_ACCOUNTS.BBVA;
-    if (/\blemon(?:\s*cash|\s*card)?\b/i.test(normLine)) return SUPPORTED_ACCOUNTS.LEMON_CASH;
+    if (/\blemon(?:\s*cash|\s*card)?\b|\bdale\b/i.test(normLine)) return SUPPORTED_ACCOUNTS.LEMON_CASH;
     if (/\byape\b/i.test(normLine)) return SUPPORTED_ACCOUNTS.YAPE;
   }
 
@@ -252,7 +252,7 @@ export function detectOriginAccount(rawText, explicitOrigin = null) {
 
   if (/\binterbank\b|\bcuenta\s+simple\b/i.test(nonDestText)) return SUPPORTED_ACCOUNTS.INTERBANK;
   if (/\bbbva\b|\bcuenta\s+sueldo\b/i.test(nonDestText)) return SUPPORTED_ACCOUNTS.BBVA;
-  if (/\blemon(?:\s*cash|\s*card)?\b/i.test(nonDestText)) return SUPPORTED_ACCOUNTS.LEMON_CASH;
+  if (/\blemon(?:\s*cash|\s*card)?\b|\bdale\b/i.test(nonDestText)) return SUPPORTED_ACCOUNTS.LEMON_CASH;
   if (/\byape\b/i.test(nonDestText)) return SUPPORTED_ACCOUNTS.YAPE;
 
   // Yape recibido propio ("Daniel Elías Diaz te envió un pago") -> origen Lemon Cash por defecto
@@ -298,8 +298,8 @@ function extractDestinationContext(rawText) {
       if (/(?:¡?\s*yapeaste!?|cuenta\s*(?:de\s*)?origen|banco\s*origen|desde\s*tu\s*cuenta)/i.test(line)) {
         return false;
       }
-      // Evitar que la línea 0 (logo puro del banco origen, ej. "BBVA" o "Interbank" o "Lemon Cash") contamine el destino
-      if (idx === 0 && /^(?:interbank|bbva|lemon(?:\s*cash)?|yape!?)$/i.test(normalizeForMatch(line))) {
+      // Evitar que la línea 0 (logo puro del banco origen, ej. "BBVA", "Interbank", "Lemon Cash" o "Dale") contamine el destino
+      if (idx === 0 && /^(?:interbank|bbva|lemon(?:\s*cash)?|dale|yape!?)$/i.test(normalizeForMatch(line))) {
         return false;
       }
       return true;
@@ -335,11 +335,11 @@ export function detectDestinationAccount(rawText, originKey, explicitDestination
 
   // 2. Regla exacta de número terminado en 707
   if (has707) {
-    const mentionsLemonInDest = /\blemon\b/i.test(destNorm);
+    const mentionsLemonInDest = /\b(?:lemon|dale)\b/i.test(destNorm);
     const mentionsYapeInDest = /\byape\b/i.test(destNorm);
     const mentionsPlinOrBbvaInDest = /\b(?:plin|bbva)\b/i.test(destNorm);
 
-    // 707 + Lemon -> Lemon Cash
+    // 707 + Lemon / Dale -> Lemon Cash
     if (mentionsLemonInDest && originKey !== SUPPORTED_ACCOUNTS.LEMON_CASH) {
       return SUPPORTED_ACCOUNTS.LEMON_CASH;
     }
@@ -349,12 +349,12 @@ export function detectDestinationAccount(rawText, originKey, explicitDestination
       return SUPPORTED_ACCOUNTS.YAPE;
     }
 
-    // 707 + Plin o BBVA (sin mencionar Yape ni Lemon en destino) -> BBVA SUELDO
+    // 707 + Plin o BBVA (sin mencionar Yape ni Lemon/Dale en destino) -> BBVA SUELDO
     if (mentionsPlinOrBbvaInDest && !mentionsYapeInDest && !mentionsLemonInDest && originKey !== SUPPORTED_ACCOUNTS.BBVA) {
       return SUPPORTED_ACCOUNTS.BBVA;
     }
 
-    // Fallback si 707 apareció con Plin en el cuerpo general sin Yape ni Lemon en destino
+    // Fallback si 707 apareció con Plin en el cuerpo general sin Yape ni Lemon/Dale en destino
     if (/\bplin\b/i.test(fullNorm) && !mentionsYapeInDest && !mentionsLemonInDest && originKey !== SUPPORTED_ACCOUNTS.BBVA) {
       return SUPPORTED_ACCOUNTS.BBVA;
     }
@@ -378,7 +378,7 @@ export function detectDestinationAccount(rawText, originKey, explicitDestination
   // 5. Si el origen SÍ es Yape, buscar qué otro banco aparece en contexto destino
   if (/\binterbank\b/i.test(destNorm)) return SUPPORTED_ACCOUNTS.INTERBANK;
   if (/\bbbva\b|\bplin\b/i.test(destNorm)) return SUPPORTED_ACCOUNTS.BBVA;
-  if (/\blemon\b/i.test(destNorm)) return SUPPORTED_ACCOUNTS.LEMON_CASH;
+  if (/\b(?:lemon|dale)\b/i.test(destNorm)) return SUPPORTED_ACCOUNTS.LEMON_CASH;
 
   return null;
 }
@@ -438,7 +438,7 @@ function isBoilerplateLine(line) {
   if (/^\d{1,2}\s+(?:ene|feb|mar|abr|may|jun|jul|ago|sep|set|oct|nov|dic)/i.test(norm)) return true;
   if (/^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}/.test(norm)) return true;
   if (PHONE_892_REGEX.test(line) || PHONE_707_REGEX.test(line)) return true;
-  if (/^(?:s\/|pen|usd|\d+[.,]\d+|\*+\d+|cci|cuenta\s+origen|n[°º]?\s*de\s*operaci|codigo\s+de\s+seguridad|compartir|volver|ir\s+al\s+inicio|operacion\s+exitosa|pago\s+exitoso|transferencia\s+exitosa|enviado|gratis|sin\s+comision|yape|plin|lemon|lemon\s+cash|bbva|interbank)$/i.test(norm)) {
+  if (/^(?:s\/|pen|usd|\d+[.,]\d+|\*+\d+|cci|cuenta\s+origen|n[°º]?\s*de\s*operaci|codigo\s+de\s+seguridad|compartir|volver|ir\s+al\s+inicio|operacion\s+exitosa|pago\s+exitoso|transferencia\s+exitosa|enviado|gratis|sin\s+comision|yape|plin|lemon|lemon\s+cash|dale|bbva|interbank)$/i.test(norm)) {
     return true;
   }
   return false;

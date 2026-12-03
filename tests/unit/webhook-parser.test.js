@@ -305,4 +305,73 @@ Pagaste USD 15.00 en Amazon`
     assert.equal(lemonTo892Thousand.destination_account_key, SUPPORTED_ACCOUNTS.INTERBANK);
     assert.equal(lemonTo892Thousand.amount_cents, 100000);
   });
+
+  it('8. trata Dale como sinónimo exacto de Lemon Cash tanto en destino (Yape -> Dale / 707) como en origen', () => {
+    // A. Comprobante Yape hacia Dale (multilínea real de Yape Perú con *** *** 707) -> Transferencia Yape -> Lemon Cash
+    const yapeToDaleMultiline = parseOcrSharePayload({
+      source: 'ocr_share',
+      text: [
+        '¡Yapeaste!',
+        'S/ 50',
+        'Daniel Elías Díaz Chunga',
+        '02 dic. 2026 - 11:02 p. m.',
+        'Nro. de celular',
+        '*** *** 707',
+        'Destino',
+        'Dale',
+        'Nro. de operación',
+        '09871234'
+      ]
+    });
+    assert.equal(yapeToDaleMultiline.ok, true);
+    assert.equal(yapeToDaleMultiline.kind, OPERATION_KINDS.TRANSFER);
+    assert.equal(yapeToDaleMultiline.source_account_key, SUPPORTED_ACCOUNTS.YAPE);
+    assert.equal(yapeToDaleMultiline.destination_account_key, SUPPORTED_ACCOUNTS.LEMON_CASH);
+    assert.equal(yapeToDaleMultiline.amount_cents, 5000);
+    assert.equal(yapeToDaleMultiline.operation_code, '09871234');
+    assert.equal(yapeToDaleMultiline.description, 'Transferencia Yape → Lemon Cash (OCR)');
+
+    // B. Comprobante Yape hacia Destino: Dale en una sola línea -> Transferencia Yape -> Lemon Cash
+    const yapeToDaleInline = parseOcrSharePayload({
+      source: 'ocr_share',
+      text: '¡Yapeaste!\nS/ 25.50\nDaniel E Diaz C\nNro. de celular: *** *** 707\nDestino: Dale\nNro. de operación: 09871235'
+    });
+    assert.equal(yapeToDaleInline.ok, true);
+    assert.equal(yapeToDaleInline.kind, OPERATION_KINDS.TRANSFER);
+    assert.equal(yapeToDaleInline.source_account_key, SUPPORTED_ACCOUNTS.YAPE);
+    assert.equal(yapeToDaleInline.destination_account_key, SUPPORTED_ACCOUNTS.LEMON_CASH);
+    assert.equal(yapeToDaleInline.amount_cents, 2550);
+
+    // C. Comprobante con origen Dale hacia Yape (*** *** 707) -> Transferencia Lemon Cash -> Yape
+    const daleOriginToYape = parseOcrSharePayload({
+      source: 'ocr_share',
+      text: ['Dale', 'Transferencia exitosa', 'S/ 30.00', 'Para: Daniel Elías Díaz Chunga', '*** *** 707 - Yape']
+    });
+    assert.equal(daleOriginToYape.ok, true);
+    assert.equal(daleOriginToYape.kind, OPERATION_KINDS.TRANSFER);
+    assert.equal(daleOriginToYape.source_account_key, SUPPORTED_ACCOUNTS.LEMON_CASH);
+    assert.equal(daleOriginToYape.destination_account_key, SUPPORTED_ACCOUNTS.YAPE);
+    assert.equal(daleOriginToYape.amount_cents, 3000);
+
+    // D. Comprobante con origen Dale hacia comercio -> Gasto en Lemon Cash
+    const daleOriginExpense = parseOcrSharePayload({
+      source: 'ocr_share',
+      text: ['Dale', 'Pago exitoso', 'S/ 14.90', 'Comercio: Tambo+']
+    });
+    assert.equal(daleOriginExpense.ok, true);
+    assert.equal(daleOriginExpense.kind, OPERATION_KINDS.EXPENSE);
+    assert.equal(daleOriginExpense.source_account_key, SUPPORTED_ACCOUNTS.LEMON_CASH);
+    assert.equal(daleOriginExpense.amount_cents, 1490);
+    assert.equal(daleOriginExpense.merchant, 'Tambo+');
+
+    // E. No confundir subcadenas como "Magdalena" con Dale
+    const magdalenaExpense = parseOcrSharePayload({
+      source: 'ocr_share',
+      text: ['¡Yapeaste!', 'S/ 12.00', 'Panadería Magdalena']
+    });
+    assert.equal(magdalenaExpense.ok, true);
+    assert.equal(magdalenaExpense.kind, OPERATION_KINDS.EXPENSE);
+    assert.equal(magdalenaExpense.source_account_key, SUPPORTED_ACCOUNTS.YAPE);
+    assert.equal(magdalenaExpense.merchant, 'Panadería Magdalena');
+  });
 });
