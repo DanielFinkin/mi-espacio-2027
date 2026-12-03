@@ -11,6 +11,7 @@ import {
   DEFAULT_ICONS 
 } from '../models/account.model.js';
 import { formatPEN, toCents, centsToDecimalString } from '../../../core/money.js';
+import { eventBus } from '../../../core/events.js';
 
 export function renderAccountsSection() {
   const container = document.createElement('div');
@@ -482,6 +483,13 @@ export function renderAccountsSection() {
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#039;');
   }
+
+  // Refrescar automáticamente cuando sincronización o movimientos modifiquen cuentas
+  eventBus.on('accounts:changed', () => {
+    if (container.isConnected) {
+      loadDataAndRender();
+    }
+  });
 
   // Cargar datos iniciales
   loadDataAndRender();

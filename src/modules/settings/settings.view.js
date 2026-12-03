@@ -471,26 +471,31 @@ export function renderSettings() {
     });
 
     container.querySelector('#btn-clear-all-data')?.addEventListener('click', async () => {
-      if (!window.confirm('¿Seguro que deseas borrar TODOS tus datos locales (cuentas, movimientos, presupuestos, deudas y metas)? Exporta un respaldo JSON primero si deseas conservarlos.')) {
+      const isCloudConnected = syncService.getStatus().isAuthenticated;
+      const confirmMsg = isCloudConnected
+        ? '¿Seguro que deseas borrar TODOS tus datos (cuentas, categorías, movimientos, presupuestos, deudas y metas) tanto de este dispositivo como de tu cuenta en Supabase? Esta acción es irreversible.'
+        : '¿Seguro que deseas borrar TODOS tus datos locales (cuentas, movimientos, presupuestos, deudas y metas)? Exporta un respaldo JSON primero si deseas conservarlos.';
+
+      if (!window.confirm(confirmMsg)) {
         return;
       }
+
       try {
-        const db = await openDatabase();
-        await new Promise((resolve, reject) => {
-          const tx = db.transaction([...BACKUP_STORES, STORES.OUTBOX_MUTATIONS], 'readwrite');
-          tx.oncomplete = () => resolve();
-          tx.onerror = (ev) => reject(ev.target.error);
-          for (const store of [...BACKUP_STORES, STORES.OUTBOX_MUTATIONS]) {
-            tx.objectStore(store).clear();
-          }
-        });
-        eventBus.emit('accounts:changed');
-        eventBus.emit('categories:changed');
-        eventBus.emit('transactions:changed');
-        eventBus.emit('budgets:changed');
-        eventBus.emit('debts:changed');
-        eventBus.emit('goals:changed');
-        statusMessage = { type: 'success', text: 'Base de datos local limpiada por completo. Lista para comenzar desde cero.' };
+        statusMessage = {
+          type: 'success',
+          text: isCloudConnected
+            ? 'Eliminando todos los registros en Supabase, IndexedDB y localStorage...'
+            : 'Limpiando base de datos local y localStorage...'
+        };
+        loadAndRender();
+
+        const res = await syncService.clearAllData({ preserveSession: true });
+        statusMessage = {
+          type: 'success',
+          text: res.cloudCleared
+            ? `Limpieza total completada: se vaciaron ${res.tablesCleared.length} tablas en Supabase, IndexedDB y localStorage. Al recargar la página quedará 100% vacío.`
+            : 'Base de datos local y localStorage limpiados por completo. Lista para comenzar desde cero.'
+        };
         loadAndRender();
       } catch (err) {
         statusMessage = { type: 'error', text: `Error al limpiar datos: ${err.message}` };

@@ -246,6 +246,61 @@ export class SupabaseClient {
 
     if (!res.ok) throw await this._parseError(res);
   }
+
+  /**
+   * Elimina físicamente un registro por ID del usuario autenticado (protegido por RLS).
+   */
+  async deleteRow(tableName, id) {
+    if (!id) return;
+    await this.deleteRowsByIds(tableName, [id]);
+  }
+
+  /**
+   * Elimina físicamente uno o varios registros por ID del usuario autenticado (en lotes seguros).
+   */
+  async deleteRowsByIds(tableName, ids) {
+    const uniqueIds = Array.from(new Set((ids || []).filter(Boolean)));
+    if (uniqueIds.length === 0) return;
+
+    const session = await this.ensureValidSession();
+    if (!session || !this.isAuthenticated()) throw new Error('Sesión no iniciada.');
+
+    const userId = session.user.id;
+    const chunkSize = 50;
+
+    for (let i = 0; i < uniqueIds.length; i += chunkSize) {
+      const chunk = uniqueIds.slice(i, i + chunkSize);
+      const url = chunk.length === 1
+        ? `${this.url}/rest/v1/${tableName}?id=eq.${encodeURIComponent(chunk[0])}&user_id=eq.${encodeURIComponent(userId)}`
+        : `${this.url}/rest/v1/${tableName}?id=in.(${chunk.map(encodeURIComponent).join(',')})&user_id=eq.${encodeURIComponent(userId)}`;
+
+      const res = await this.fetchFn(url, {
+        method: 'DELETE',
+        headers: this._buildHeaders({ Prefer: 'return=minimal' }, true)
+      });
+
+      if (!res.ok) throw await this._parseError(res);
+    }
+  }
+
+  /**
+   * Elimina físicamente TODOS los registros del usuario autenticado en una tabla (protegido por RLS).
+   */
+  async deleteAllUserRows(tableName) {
+    const session = await this.ensureValidSession();
+    if (!session || !this.isAuthenticated()) throw new Error('Sesión no iniciada.');
+
+    const userId = session.user.id;
+    const res = await this.fetchFn(
+      `${this.url}/rest/v1/${tableName}?user_id=eq.${encodeURIComponent(userId)}`,
+      {
+        method: 'DELETE',
+        headers: this._buildHeaders({ Prefer: 'return=minimal' }, true)
+      }
+    );
+
+    if (!res.ok) throw await this._parseError(res);
+  }
 }
 
 export const supabaseClient = new SupabaseClient();
