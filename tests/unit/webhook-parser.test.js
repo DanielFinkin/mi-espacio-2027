@@ -374,4 +374,68 @@ Pagaste USD 15.00 en Amazon`
     assert.equal(magdalenaExpense.source_account_key, SUPPORTED_ACCOUNTS.YAPE);
     assert.equal(magdalenaExpense.merchant, 'Panadería Magdalena');
   });
+
+  it('9. comprobante real Lemon Cash ("Constancia de envío" + Destino: Yape + Enviado por Daniel -> Persona destinataria tercero + códigos largos/UUID)', () => {
+    // A. Envío real desde Lemon Cash al Yape de un tercero (PEN 2.00)
+    const lemonToThirdParty = parseOcrSharePayload({
+      source: 'ocr_share',
+      text: [
+        'Constancia de envío',
+        'PEN 2.00',
+        '02/12/2026 - 23:15',
+        'Destino',
+        'Yape',
+        'Enviado por',
+        'Daniel Elías Diaz',
+        'Persona destinataria',
+        'Nombre',
+        'Rodrigo Silvano Zapata Pinedo',
+        'N° de operación',
+        '2026120223151709224152845260',
+        'ID de la transacción',
+        'f47ac10b-58cc-4372-a567-0e02b2c3d479',
+        'LEMON'
+      ]
+    });
+
+    assert.equal(lemonToThirdParty.ok, true);
+    assert.equal(lemonToThirdParty.kind, OPERATION_KINDS.EXPENSE, 'Debe ser Gasto, NO transferencia propia');
+    assert.equal(lemonToThirdParty.source_account_key, SUPPORTED_ACCOUNTS.LEMON_CASH, 'Origen debe ser Lemon Cash (ignorando Destino: Yape)');
+    assert.equal(lemonToThirdParty.destination_account_key, null);
+    assert.equal(lemonToThirdParty.amount_cents, 200);
+    assert.equal(lemonToThirdParty.merchant, 'Rodrigo Silvano Zapata Pinedo');
+    assert.equal(lemonToThirdParty.operation_code, '2026120223151709224152845260');
+    assert.deepEqual(lemonToThirdParty.operation_codes, [
+      '2026120223151709224152845260',
+      'F47AC10B-58CC-4372-A567-0E02B2C3D479'
+    ]);
+    assert.equal(
+      lemonToThirdParty.dedup_key,
+      'op:2026120223151709224152845260|F47AC10B-58CC-4372-A567-0E02B2C3D479'
+    );
+
+    // B. Envío real desde Lemon Cash hacia el propio Yape de Daniel -> SÍ es transferencia propia Lemon Cash -> Yape
+    const lemonSelfTransfer = parseOcrSharePayload({
+      source: 'ocr_share',
+      text: [
+        'Constancia de envío',
+        'PEN 45.00',
+        'Destino: Yape',
+        'Enviado por: Daniel Elías Diaz',
+        'Persona destinataria',
+        'Nombre',
+        'Daniel Elías Díaz Chunga',
+        'N° de operación',
+        '2026120223180000112233445566',
+        'LEMON'
+      ]
+    });
+
+    assert.equal(lemonSelfTransfer.ok, true);
+    assert.equal(lemonSelfTransfer.kind, OPERATION_KINDS.TRANSFER);
+    assert.equal(lemonSelfTransfer.source_account_key, SUPPORTED_ACCOUNTS.LEMON_CASH);
+    assert.equal(lemonSelfTransfer.destination_account_key, SUPPORTED_ACCOUNTS.YAPE);
+    assert.equal(lemonSelfTransfer.amount_cents, 4500);
+    assert.equal(lemonSelfTransfer.operation_code, '2026120223180000112233445566');
+  });
 });

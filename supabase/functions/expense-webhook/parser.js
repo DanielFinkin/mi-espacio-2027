@@ -166,32 +166,43 @@ export function extractPenAmountCents(fullText) {
 }
 
 /**
- * Extrae el código/número literal de operación del comprobante OCR si está presente:
+ * Extrae TODOS los códigos/números literales de operación o transacción del comprobante OCR:
  *  - Interbank / BBVA: "Código de operación:", "Cód. de operación:"
  *  - Yape: "Nro. de operación", "N° de operación", "Número de operación"
- *  - Lemon Cash: "ID:", "ID de operación", "ID de transacción", "Operación:", "Referencia:"
- * Soporta salto de línea entre etiqueta y código y exige al menos un dígito para no capturar palabras como "EXITOSA".
+ *  - Lemon Cash: "N° de operación" (26+ dígitos), "ID de la transacción" (UUID con guiones),
+ *    "ID:", "ID de operación", "Operación:", "Referencia:"
+ * Soporta salto de línea entre etiqueta y código, códigos largos (hasta 64 chars / UUIDs)
+ * y exige al menos un dígito para no capturar palabras como "EXITOSA".
  */
-export function extractOperationCode(text) {
-  if (!text || typeof text !== 'string') return null;
+export function extractOperationCodes(text) {
+  if (!text || typeof text !== 'string') return [];
 
   const patterns = [
-    /(?:c[oó]d(?:igo)?\.?\s*(?:de\s*)?operaci[oó]n|nro\.?\s*(?:de\s*)?operaci[oó]n|n\.?[°ºo.]?\s*(?:de\s*)?operaci[oó]n|n[uú]mero\s*(?:de\s*)?operaci[oó]n|id\s*(?:de\s*)?(?:operaci[oó]n|transacci[oó]n|pago|comprobante)|referencia)\s*[:#\-]?\s*(?:\r?\n\s*)?([A-Z0-9][A-Z0-9\-_]{3,31})/gi,
-    /(?:^|[\n|•·])\s*(?:id|operaci[oó]n)\s*[:#\-]\s*(?:\r?\n\s*)?([A-Z0-9][A-Z0-9\-_]{3,31})/gi,
-    /(?:^|\n)\s*(?:id|operaci[oó]n)\s+([A-Z0-9][A-Z0-9\-_]{3,31})/gi
+    /(?:c[oó]d(?:igo)?\.?\s*(?:de\s*)?operaci[oó]n|n(?:ro\.?|[uú]mero|\.?[°ºo.])?\s*(?:de\s*)?operaci[oó]n|id\s*(?:de\s*(?:la\s+|el\s+)?)?(?:operaci[oó]n|transacci[oó]n|pago|comprobante|env[ií]o)|referencia)\s*[:#\-]?\s*(?:\r?\n\s*){0,2}([A-Z0-9][A-Z0-9\-_]{3,63})/gi,
+    /(?:^|[\n|•·])\s*(?:id|operaci[oó]n)\s*[:#\-]\s*(?:\r?\n\s*){0,2}([A-Z0-9][A-Z0-9\-_]{3,63})/gi,
+    /(?:^|\n)\s*(?:id|operaci[oó]n)\s+([A-Z0-9][A-Z0-9\-_]{3,63})/gi
   ];
+
+  const found = [];
+  const seen = new Set();
 
   for (const rx of patterns) {
     let m;
     while ((m = rx.exec(text)) !== null) {
       const candidate = (m[1] || '').trim().toUpperCase();
       // Exigir al menos un dígito y mínimo 4 caracteres para descartar palabras como "EXITOSA"
-      if (candidate.length >= 4 && /\d/.test(candidate)) {
-        return candidate;
+      if (candidate.length >= 4 && /\d/.test(candidate) && !seen.has(candidate)) {
+        seen.add(candidate);
+        found.push(candidate);
       }
     }
   }
-  return null;
+  return found;
+}
+
+export function extractOperationCode(text) {
+  const codes = extractOperationCodes(text);
+  return codes.length > 0 ? codes[0] : null;
 }
 
 export function resolveAccountKeyFromHint(hint) {
@@ -229,10 +240,36 @@ export function detectOriginAccount(rawText, explicitOrigin = null) {
     return SUPPORTED_ACCOUNTS.YAPE;
   }
 
-  // 3. Prioridad estricta al encabezado/logo (primeras 5 líneas no vacías), ignorando líneas de destino/celular
+  // 3. Señal inequívoca de comprobante saliente de Lemon Cash ("Constancia de envío", "Persona destinataria", "Enviado por" o logo LEMON)
+  const destIdx = new Set();
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/(?:cuenta\s*(?:de\s*)?destino|banco\s*destino|entidad\s*destino|billetera\s*destino|destino|hacia)/i.test(line)) {
+      destIdx.add(i);
+      if (/^(?:cuenta\s*(?:de\s*)?destino|banco\s*destino|entidad\s*destino|billetera\s*destino|destino|hacia)\s*[:\-]?$/i.test(line) && i + 1 < lines.length) {
+        destIdx.add(i + 1);
+      }
+    }
+    if (PHONE_892_REGEX.test(line) || PHONE_707_REGEX.test(line)) {
+      destIdx.add(i);
+    }
+  }
+
+  const nonDestLines = lines.filter((_, idx) => !destIdx.has(idx));
+  const nonDestText = normalizeForMatch(nonDestLines.join(' ')).toLowerCase();
+
+  if (
+    /constancia\s+de\s+env[ií]o|persona\s+destinataria/i.test(text) ||
+    (/\benviado\s+por\b/i.test(text) && !/\b(?:interbank|bbva)\b/i.test(nonDestText)) ||
+    nonDestLines.some((l) => /^lemon(?:\s*cash|\s*card)?$/i.test(normalizeForMatch(l)))
+  ) {
+    return SUPPORTED_ACCOUNTS.LEMON_CASH;
+  }
+
+  // 4. Prioridad al encabezado/logo (primeras 5 líneas no vacías), ignorando líneas de destino y sus valores
   const headerCandidates = lines
     .slice(0, 5)
-    .filter((l) => !/(?:destino|banco\s*destino|entidad\s*destino|billetera)/i.test(l) && !PHONE_892_REGEX.test(l) && !PHONE_707_REGEX.test(l));
+    .filter((_, idx) => !destIdx.has(idx));
 
   for (const line of headerCandidates) {
     const normLine = normalizeForMatch(line).toLowerCase();
@@ -242,13 +279,7 @@ export function detectOriginAccount(rawText, explicitOrigin = null) {
     if (/\byape\b/i.test(normLine)) return SUPPORTED_ACCOUNTS.YAPE;
   }
 
-  // 4. Escaneo del cuerpo excluyendo líneas etiquetadas como destino o teléfonos de destino
-  const nonDestLines = lines.filter(
-    (l) => !/(?:destino|banco\s*destino|entidad\s*destino|billetera\s*destino|hacia)/i.test(l) &&
-           !PHONE_892_REGEX.test(l) &&
-           !PHONE_707_REGEX.test(l)
-  );
-  const nonDestText = normalizeForMatch(nonDestLines.join(' ')).toLowerCase();
+  // 5. Escaneo del cuerpo excluyendo líneas etiquetadas como destino, sus valores o teléfonos de destino
 
   if (/\binterbank\b|\bcuenta\s+simple\b/i.test(nonDestText)) return SUPPORTED_ACCOUNTS.INTERBANK;
   if (/\bbbva\b|\bcuenta\s+sueldo\b/i.test(nonDestText)) return SUPPORTED_ACCOUNTS.BBVA;
@@ -384,20 +415,50 @@ export function detectDestinationAccount(rawText, originKey, explicitDestination
 }
 
 /**
+ * Elimina el bloque de remitente ("Enviado por", "Remitente", "Ordenante") para que el nombre
+ * del propio usuario como emisor jamás se confunda con el destinatario.
+ */
+function stripSenderSection(rawText) {
+  const lines = String(rawText || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const kept = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^(?:enviado\s+por|remitente|ordenante|cuenta\s*(?:de\s*)?origen|titular\s*(?:de\s*)?origen)\s*[:\-]?\s*.*$/i.test(line)) {
+      // Si la línea es solo la etiqueta ("Enviado por" o "Enviado por:"), omitir también la línea siguiente (el nombre del remitente)
+      if (/^(?:enviado\s+por|remitente|ordenante|cuenta\s*(?:de\s*)?origen|titular\s*(?:de\s*)?origen)\s*[:\-]?$/i.test(line)) {
+        i++;
+      }
+      continue;
+    }
+    kept.push(line);
+  }
+  return kept.join('\n');
+}
+
+/**
  * Extrae el destinatario / comercio del texto OCR de un comprobante.
+ * Prioriza "Persona destinataria / Nombre" y excluye estrictamente "Enviado por" (remitente).
  */
 export function extractRecipientFromOcr(rawText) {
   const text = String(rawText || '').trim();
   if (!text) return { recipient: '', recipientSection: '' };
 
+  const textNoSender = stripSenderSection(text);
+
   const labeledPatterns = [
-    /(?:enviado\s+a|enviaste\s+a|transferido\s+a|pagaste\s+a|pagaste\s+en|comercio|establecimiento|beneficiario|destinatario|titular\s+destino|para|a\s+favor\s+de)\s*[:\-]?\s*\n?\s*([^\n]{2,100})/i,
-    /(?:destino)\s*[:\-]?\s*\n\s*([^\n]{2,100})/i,
+    // Lemon Cash: "Persona destinataria\nNombre\nRodrigo Silvano Zapata Pinedo" o "Persona destinataria\nNombre: ..."
+    /persona\s+destinataria\s*[:\-]?\s*(?:\r?\n\s*)?(?:nombre(?:\s+completo)?\s*[:\-]?\s*(?:\r?\n\s*)?)?([^\n]{2,100})/i,
+    /(?:enviado\s+a|enviaste\s+a|transferido\s+a|pagaste\s+a|pagaste\s+en|comercio|establecimiento|beneficiario|destinatario|titular\s+destino|para|a\s+favor\s+de)\s*[:\-]?\s*(?:\r?\n\s*)?(?:nombre(?:\s+completo)?\s*[:\-]?\s*(?:\r?\n\s*)?)?([^\n]{2,100})/i,
+    /(?:destino)\s*[:\-]?\s*\r?\n\s*([^\n]{2,100})/i,
     /(?:S\s*\/\.?|PEN)\s*[0-9.,]+\s+(?:en|a|para)\s+([^\n.!¡?]{2,100})/i
   ];
 
   for (const rx of labeledPatterns) {
-    const m = text.match(rx);
+    const m = textNoSender.match(rx);
     if (m && m[1]) {
       const candidate = cleanMerchantLine(m[1]);
       if (candidate && !isBoilerplateLine(candidate)) {
@@ -406,14 +467,14 @@ export function extractRecipientFromOcr(rawText) {
     }
   }
 
-  const lines = text
+  const lines = textNoSender
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
 
   const amountLineIdx = lines.findIndex((l) => /(?:S\s*\/\.?|PEN)\s*[0-9]/i.test(l));
   if (amountLineIdx !== -1) {
-    for (let i = amountLineIdx + 1; i < Math.min(lines.length, amountLineIdx + 4); i++) {
+    for (let i = amountLineIdx + 1; i < Math.min(lines.length, amountLineIdx + 6); i++) {
       const candidate = cleanMerchantLine(lines[i]);
       if (candidate && !isBoilerplateLine(candidate)) {
         return { recipient: candidate, recipientSection: lines[i] };
@@ -437,8 +498,9 @@ function isBoilerplateLine(line) {
   if (norm.length < 2) return true;
   if (/^\d{1,2}\s+(?:ene|feb|mar|abr|may|jun|jul|ago|sep|set|oct|nov|dic)/i.test(norm)) return true;
   if (/^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}/.test(norm)) return true;
+  if (/^\d{1,2}:\d{2}/.test(norm)) return true;
   if (PHONE_892_REGEX.test(line) || PHONE_707_REGEX.test(line)) return true;
-  if (/^(?:s\/|pen|usd|\d+[.,]\d+|\*+\d+|cci|cuenta\s+origen|n[°º]?\s*de\s*operaci|codigo\s+de\s+seguridad|compartir|volver|ir\s+al\s+inicio|operacion\s+exitosa|pago\s+exitoso|transferencia\s+exitosa|enviado|gratis|sin\s+comision|yape|plin|lemon|lemon\s+cash|dale|bbva|interbank)$/i.test(norm)) {
+  if (/^(?:s\/|pen|usd|\d+[.,]\d+|\*+\d+|cci|cuenta\s+origen|destino|enviado\s+por|remitente|persona\s+destinataria|destinatario|nombre|nombre\s+completo|constancia\s+de\s+envio|id\s+de\s+(?:la\s+)?transaccion|id\s+de\s+operacion|n(?:ro|\.?[°ºo.])?\s*de\s*operaci.*|codigo\s+de\s+operaci.*|codigo\s+de\s+seguridad|compartir|volver|ir\s+al\s+inicio|operacion\s+exitosa|pago\s+exitoso|transferencia\s+exitosa|enviado|gratis|sin\s+comision|yape|plin|lemon|lemon\s+cash|dale|bbva|interbank)$/i.test(norm)) {
     return true;
   }
   return false;
@@ -500,31 +562,34 @@ export function matchExpenseCategoryOcr(merchant, categories = [], explicitCateg
 }
 
 function isOwnerRecipientInOcr(rawText, recipient, ownerNamePattern = null) {
-  if (recipient && isOwnerName(recipient, ownerNamePattern)) {
-    return true;
+  // Si ya identificamos explícitamente el destinatario/comercio, manda estrictamente si coincide o no con el titular
+  // (evita que "Enviado por: Daniel Elías Díaz" convierta un pago a terceros en transferencia propia)
+  if (recipient) {
+    return isOwnerName(recipient, ownerNamePattern);
   }
 
-  const text = String(rawText || '');
+  const textNoSender = stripSenderSection(rawText);
   const recipientContextPatterns = [
-    /(?:destino|beneficiario|destinatario|para|enviado\s+a|titular|a\s+favor\s+de|transferido\s+a)\s*[:\-]?\s*\n?\s*([^\n]{2,120})/gi,
+    /persona\s+destinataria\s*[:\-]?\s*(?:\r?\n\s*)?(?:nombre(?:\s+completo)?\s*[:\-]?\s*(?:\r?\n\s*)?)?([^\n]{2,120})/gi,
+    /(?:destino|beneficiario|destinatario|para|enviado\s+a|titular\s+destino|a\s+favor\s+de|transferido\s+a)\s*[:\-]?\s*(?:\r?\n\s*)?([^\n]{2,120})/gi,
     /([^\n]{2,120})\s+te\s+envi[oó]\s+un\s+pago/gi
   ];
 
   for (const rx of recipientContextPatterns) {
     let m;
-    while ((m = rx.exec(text)) !== null) {
+    while ((m = rx.exec(textNoSender)) !== null) {
       if (isOwnerName(m[1], ownerNamePattern)) return true;
     }
   }
 
-  // Si aparece el nombre del titular junto con uno de sus números afiliados (892 o 707) -> transferencia propia
-  if ((PHONE_892_REGEX.test(text) || PHONE_707_REGEX.test(text)) && isOwnerName(text, ownerNamePattern)) {
+  // Si aparece el nombre del titular FUERA del bloque de remitente junto con uno de sus números afiliados (892 o 707) -> transferencia propia
+  if ((PHONE_892_REGEX.test(textNoSender) || PHONE_707_REGEX.test(textNoSender)) && isOwnerName(textNoSender, ownerNamePattern)) {
     return true;
   }
 
-  if (!recipient && isOwnerName(text, ownerNamePattern)) {
+  if (isOwnerName(textNoSender, ownerNamePattern)) {
     const onlyInOrigin = /(?:origen|desde)\s*[:\-]?\s*[^\n]*(?:daniel\s+(?:elias\s+|e\.?\s+)?diaz)/i.test(
-      normalizeForMatch(text)
+      normalizeForMatch(textNoSender)
     );
     if (!onlyInOrigin) return true;
   }
@@ -616,7 +681,9 @@ export function parseOcrSharePayload(payload = {}, options = {}) {
   const merchant = (typeof payload.merchant === 'string' && payload.merchant.trim())
     ? payload.merchant.trim().substring(0, 120)
     : extractedRecipient;
-  const opCode = extractOperationCode(ocrText);
+  const opCodes = extractOperationCodes(ocrText);
+  const opCode = opCodes[0] || null;
+  const dedupKey = opCodes.length > 0 ? `op:${opCodes.join('|')}` : null;
 
   const isSelfTransfer = isOwnerRecipientInOcr(ocrText, merchant, options.ownerNamePattern);
 
@@ -633,7 +700,6 @@ export function parseOcrSharePayload(payload = {}, options = {}) {
 
     const originLabel = ACCOUNT_CONFIG[originKey].label;
     const destLabel = ACCOUNT_CONFIG[destKey].label;
-    const dedupKey = opCode ? `op:${opCode}` : null;
 
     return {
       ok: true,
@@ -644,16 +710,16 @@ export function parseOcrSharePayload(payload = {}, options = {}) {
       amount_cents: amountCents,
       merchant: merchant || 'Daniel Elías Díaz Chunga',
       operation_code: opCode,
+      operation_codes: opCodes,
       category_hint: null,
       description: `Transferencia ${originLabel} → ${destLabel} (OCR)`,
       dedup_key: dedupKey,
-      has_op_code: Boolean(opCode)
+      has_op_code: opCodes.length > 0
     };
   }
 
   const finalMerchant = merchant || 'Consumo diario';
   const originLabel = ACCOUNT_CONFIG[originKey].label;
-  const dedupKey = opCode ? `op:${opCode}` : null;
 
   return {
     ok: true,
@@ -664,9 +730,10 @@ export function parseOcrSharePayload(payload = {}, options = {}) {
     amount_cents: amountCents,
     merchant: finalMerchant,
     operation_code: opCode,
+    operation_codes: opCodes,
     category_hint: typeof payload.category === 'string' ? payload.category.trim() : null,
     description: `${finalMerchant} (${originLabel})`.substring(0, 255),
     dedup_key: dedupKey,
-    has_op_code: Boolean(opCode)
+    has_op_code: opCodes.length > 0
   };
 }

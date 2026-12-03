@@ -172,27 +172,50 @@ Deno.serve(async (req: Request) => {
     auth: { persistSession: false, autoRefreshToken: false }
   });
 
-  // 5. Protección antiduplicados EXCLUSIVA por Código / N° de operación literal (sin ventana de tiempo)
-  let dedupHash: string | null = null;
-  if (parsed.operation_code) {
-    dedupHash = await computeOperationCodeHash(parsed.operation_code);
-    const { data: existingDups, error: dupErr } = await supabase
-      .from("transactions")
-      .select("id, type")
-      .eq("user_id", targetUserId)
-      .is("deleted_at", null)
-      .contains("metadata", { dedup_hash: dedupHash })
-      .limit(1);
+  // 5. Protección antiduplicados EXCLUSIVA por Código / N° de operación o ID de transacción literal (sin ventana de tiempo)
+  const opCodesList: string[] = Array.isArray(parsed.operation_codes) && parsed.operation_codes.length > 0
+    ? parsed.operation_codes
+    : (parsed.operation_code ? [parsed.operation_code] : []);
 
-    if (!dupErr && existingDups && existingDups.length > 0) {
-      return jsonResponse({
-        ok: true,
-        duplicated: true,
-        transaction_id: existingDups[0].id,
-        type: existingDups[0].type,
-        operation_code: parsed.operation_code,
-        message: `Operación duplicada (${parsed.operation_code}): ya existe un movimiento con este código de operación.`
-      }, 200);
+  let dedupHash: string | null = null;
+  const dedupHashes: string[] = [];
+
+  if (opCodesList.length > 0) {
+    for (const code of opCodesList) {
+      dedupHashes.push(await computeOperationCodeHash(code));
+    }
+    dedupHash = dedupHashes[0];
+
+    for (const candidateHash of dedupHashes) {
+      const [{ data: matchPrimary }, { data: matchArray }] = await Promise.all([
+        supabase
+          .from("transactions")
+          .select("id, type")
+          .eq("user_id", targetUserId)
+          .is("deleted_at", null)
+          .contains("metadata", { dedup_hash: candidateHash })
+          .limit(1),
+        supabase
+          .from("transactions")
+          .select("id, type")
+          .eq("user_id", targetUserId)
+          .is("deleted_at", null)
+          .contains("metadata", { dedup_hashes: [candidateHash] })
+          .limit(1)
+      ]);
+
+      const existingDup = (matchPrimary && matchPrimary[0]) || (matchArray && matchArray[0]) || null;
+      if (existingDup) {
+        return jsonResponse({
+          ok: true,
+          duplicated: true,
+          transaction_id: existingDup.id,
+          type: existingDup.type,
+          operation_code: parsed.operation_code,
+          operation_codes: opCodesList,
+          message: `Operación duplicada (${opCodesList.join(" / ")}): ya existe un movimiento con este código de operación o ID de transacción.`
+        }, 200);
+      }
     }
   }
 
@@ -295,7 +318,9 @@ Deno.serve(async (req: Request) => {
       destination_account_key: parsed.destination_account_key,
       merchant: parsed.merchant,
       operation_code: parsed.operation_code,
-      dedup_hash: dedupHash
+      operation_codes: opCodesList,
+      dedup_hash: dedupHash,
+      dedup_hashes: dedupHashes
     },
     version: 1,
     created_at: nowIso,
