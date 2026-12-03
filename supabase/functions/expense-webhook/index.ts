@@ -60,13 +60,10 @@ function getLimaDateString(date = new Date()): string {
   }).format(date);
 }
 
-async function computeDedupHash(dedupKey: string, hasOpCode: boolean): Promise<string> {
-  // Si el comprobante tiene número de operación único, el hash es permanente (nunca duplica esa captura).
-  // Si no tiene número de operación, aplica ventana antiduplicado de 5 minutos.
-  const input = hasOpCode
-    ? dedupKey
-    : `${dedupKey}|${Math.floor(Date.now() / 300000)}`;
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
+async function computeOperationCodeHash(opCode: string): Promise<string> {
+  // Antiduplicado EXCLUSIVO por código/número literal de operación (sin ventana de tiempo)
+  const normalized = `op:${opCode.trim().toUpperCase()}`;
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(normalized));
   return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
@@ -175,24 +172,28 @@ Deno.serve(async (req: Request) => {
     auth: { persistSession: false, autoRefreshToken: false }
   });
 
-  // 5. Protección antiduplicados (por código de operación o ventana de 5 minutos)
-  const dedupHash = await computeDedupHash(parsed.dedup_key, parsed.has_op_code);
-  const { data: existingDups, error: dupErr } = await supabase
-    .from("transactions")
-    .select("id, type")
-    .eq("user_id", targetUserId)
-    .is("deleted_at", null)
-    .contains("metadata", { dedup_hash: dedupHash })
-    .limit(1);
+  // 5. Protección antiduplicados EXCLUSIVA por Código / N° de operación literal (sin ventana de tiempo)
+  let dedupHash: string | null = null;
+  if (parsed.operation_code) {
+    dedupHash = await computeOperationCodeHash(parsed.operation_code);
+    const { data: existingDups, error: dupErr } = await supabase
+      .from("transactions")
+      .select("id, type")
+      .eq("user_id", targetUserId)
+      .is("deleted_at", null)
+      .contains("metadata", { dedup_hash: dedupHash })
+      .limit(1);
 
-  if (!dupErr && existingDups && existingDups.length > 0) {
-    return jsonResponse({
-      ok: true,
-      duplicated: true,
-      transaction_id: existingDups[0].id,
-      type: existingDups[0].type,
-      message: "Comprobante duplicado detectado; no se volvió a registrar."
-    }, 200);
+    if (!dupErr && existingDups && existingDups.length > 0) {
+      return jsonResponse({
+        ok: true,
+        duplicated: true,
+        transaction_id: existingDups[0].id,
+        type: existingDups[0].type,
+        operation_code: parsed.operation_code,
+        message: `Operación duplicada (${parsed.operation_code}): ya existe un movimiento con este código de operación.`
+      }, 200);
+    }
   }
 
   // 6. Leer cuentas activas y resolver origen (y destino si es transferencia)

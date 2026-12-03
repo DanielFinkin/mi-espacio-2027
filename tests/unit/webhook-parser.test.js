@@ -165,7 +165,54 @@ Pagaste USD 15.00 en Amazon`
       text: `¡Yapeaste!\nS/ 12.50\nTambo+\nN° de operación: 55443322`
     });
     assert.equal(shot1.dedup_key, shot2.dedup_key);
-    assert.equal(shot1.dedup_key, 'ocr_expense|op:55443322');
+    assert.equal(shot1.dedup_key, 'op:55443322');
+  });
+
+  it('7. extrae códigos de operación de Yape (Nro. de operación), Interbank/BBVA (Código de operación) y Lemon Cash (ID/Operación) y deja dedup_key=null si no hay código', () => {
+    // Yape con "Nro. de operación" en línea siguiente
+    const yapeNro = parseOcrSharePayload({
+      source: 'ocr_share',
+      text: ['¡Yapeaste!', 'S/ 8.00', 'Bodega Don Lucho', 'Nro. de operación', '04829173']
+    });
+    assert.equal(yapeNro.ok, true);
+    assert.equal(yapeNro.operation_code, '04829173');
+    assert.equal(yapeNro.dedup_key, 'op:04829173');
+
+    // Interbank / BBVA con "Código de operación:" y frase "Operación exitosa" (no debe capturar EXITOSA)
+    const ibkCode = parseOcrSharePayload({
+      source: 'ocr_share',
+      text: ['Interbank', '¡Operación exitosa!', 'S/ 25.00', 'Daniel E Diaz C', '... ... 707 - Yape', 'Código de operación: 00918273']
+    });
+    assert.equal(ibkCode.ok, true);
+    assert.equal(ibkCode.operation_code, '00918273');
+    assert.equal(ibkCode.dedup_key, 'op:00918273');
+
+    // Lemon Cash con "ID:" o "Operación:"
+    const lemonId = parseOcrSharePayload({
+      source: 'ocr_share',
+      text: ['Lemon Cash', 'Pagaste S/ 19.90 en Rappi', 'ID: LEM-774411']
+    });
+    assert.equal(lemonId.ok, true);
+    assert.equal(lemonId.operation_code, 'LEM-774411');
+    assert.equal(lemonId.dedup_key, 'op:LEM-774411');
+
+    const lemonOp = parseOcrSharePayload({
+      source: 'ocr_share',
+      text: ['Lemon Cash', 'Pagaste S/ 12.00 en Starbucks', 'Operación: 88332211']
+    });
+    assert.equal(lemonOp.ok, true);
+    assert.equal(lemonOp.operation_code, '88332211');
+    assert.equal(lemonOp.dedup_key, 'op:88332211');
+
+    // Sin código de operación (pago en la calle): operation_code y dedup_key deben ser null (sin bloqueo por tiempo)
+    const noCode = parseOcrSharePayload({
+      source: 'ocr_share',
+      text: ['¡Yapeaste!', 'S/ 5.00', 'Puesto de Jugos', '¡Operación exitosa!']
+    });
+    assert.equal(noCode.ok, true);
+    assert.equal(noCode.operation_code, null);
+    assert.equal(noCode.has_op_code, false);
+    assert.equal(noCode.dedup_key, null);
   });
 
   it('5. acepta payload.text como array de strings (MacroDroid {lvjson=texto_ocr}) uniéndolo con \\n', () => {

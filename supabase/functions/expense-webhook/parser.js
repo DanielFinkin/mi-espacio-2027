@@ -166,16 +166,30 @@ export function extractPenAmountCents(fullText) {
 }
 
 /**
- * Extrae número/código de operación del comprobante OCR si está presente (refuerzo antiduplicados).
+ * Extrae el código/número literal de operación del comprobante OCR si está presente:
+ *  - Interbank / BBVA: "Código de operación:", "Cód. de operación:"
+ *  - Yape: "Nro. de operación", "N° de operación", "Número de operación"
+ *  - Lemon Cash: "ID:", "ID de operación", "ID de transacción", "Operación:", "Referencia:"
+ * Soporta salto de línea entre etiqueta y código y exige al menos un dígito para no capturar palabras como "EXITOSA".
  */
 export function extractOperationCode(text) {
   if (!text || typeof text !== 'string') return null;
+
   const patterns = [
-    /(?:n[°ºo.]?\s*de\s*operaci[oó]n|c[oó]d(?:igo)?\.?\s*de\s*operaci[oó]n|operaci[oó]n\s*n[°ºo.]?|id\s*de\s*(?:operaci[oó]n|transacci[oó]n)|referencia)\s*[:#\-]?\s*([A-Z0-9\-]{5,24})/i
+    /(?:c[oó]d(?:igo)?\.?\s*(?:de\s*)?operaci[oó]n|nro\.?\s*(?:de\s*)?operaci[oó]n|n\.?[°ºo.]?\s*(?:de\s*)?operaci[oó]n|n[uú]mero\s*(?:de\s*)?operaci[oó]n|id\s*(?:de\s*)?(?:operaci[oó]n|transacci[oó]n|pago|comprobante)|referencia)\s*[:#\-]?\s*(?:\r?\n\s*)?([A-Z0-9][A-Z0-9\-_]{3,31})/gi,
+    /(?:^|[\n|•·])\s*(?:id|operaci[oó]n)\s*[:#\-]\s*(?:\r?\n\s*)?([A-Z0-9][A-Z0-9\-_]{3,31})/gi,
+    /(?:^|\n)\s*(?:id|operaci[oó]n)\s+([A-Z0-9][A-Z0-9\-_]{3,31})/gi
   ];
+
   for (const rx of patterns) {
-    const m = text.match(rx);
-    if (m && m[1]) return m[1].trim().toUpperCase();
+    let m;
+    while ((m = rx.exec(text)) !== null) {
+      const candidate = (m[1] || '').trim().toUpperCase();
+      // Exigir al menos un dígito y mínimo 4 caracteres para descartar palabras como "EXITOSA"
+      if (candidate.length >= 4 && /\d/.test(candidate)) {
+        return candidate;
+      }
+    }
   }
   return null;
 }
@@ -619,9 +633,7 @@ export function parseOcrSharePayload(payload = {}, options = {}) {
 
     const originLabel = ACCOUNT_CONFIG[originKey].label;
     const destLabel = ACCOUNT_CONFIG[destKey].label;
-    const dedupKey = opCode
-      ? `ocr_transfer|op:${opCode}`
-      : `ocr_transfer|${originKey}|${destKey}|${amountCents}`;
+    const dedupKey = opCode ? `op:${opCode}` : null;
 
     return {
       ok: true,
@@ -641,9 +653,7 @@ export function parseOcrSharePayload(payload = {}, options = {}) {
 
   const finalMerchant = merchant || 'Consumo diario';
   const originLabel = ACCOUNT_CONFIG[originKey].label;
-  const dedupKey = opCode
-    ? `ocr_expense|op:${opCode}`
-    : `ocr_expense|${originKey}|${amountCents}|${normalizeForMatch(finalMerchant).toLowerCase()}`;
+  const dedupKey = opCode ? `op:${opCode}` : null;
 
   return {
     ok: true,
