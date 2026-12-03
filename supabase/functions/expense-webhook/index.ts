@@ -274,7 +274,7 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ ok: false, error: `Error leyendo categorías: ${catReadErr.message}` }, 500);
     }
 
-    targetCategory = matchExpenseCategoryOcr(parsed.merchant, userCategories || [], parsed.category_hint);
+    targetCategory = matchExpenseCategoryOcr(parsed.merchant, userCategories || [], parsed.category_hint, parsed.note);
     if (!targetCategory) {
       const fallbackFood = {
         id: crypto.randomUUID(),
@@ -317,6 +317,7 @@ Deno.serve(async (req: Request) => {
       origin_account_key: parsed.source_account_key,
       destination_account_key: parsed.destination_account_key,
       merchant: parsed.merchant,
+      note: parsed.note || null,
       operation_code: parsed.operation_code,
       operation_codes: opCodesList,
       dedup_hash: dedupHash,
@@ -415,6 +416,7 @@ Deno.serve(async (req: Request) => {
     } : null,
     amount_cents: parsed.amount_cents,
     merchant: parsed.merchant,
+    note: parsed.note || null,
     operation_code: parsed.operation_code,
     operation_date: operationDate,
     description: parsed.description

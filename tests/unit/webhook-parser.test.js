@@ -534,4 +534,109 @@ Pagaste USD 15.00 en Amazon`
     assert.equal(yapeToDaleNoOp.amount_cents, 100);
     assert.equal(yapeToDaleNoOp.operation_code, null);
   });
+
+  it('12. extrae notas/mensajes en Lemon Cash (Mensaje) y Yape (entre fecha/hora y CÓDIGO DE SEGURIDAD), soporta payload.note y asigna Aseo y lavandería', () => {
+    const userCategories = [
+      { id: 'cat-food', name: 'Alimentación y Supermercado', type: 'expense', is_active: true, deleted_at: null },
+      { id: 'cat-clean', name: 'Aseo y lavandería', type: 'expense', is_active: true, deleted_at: null },
+      { id: 'cat-net', name: 'Pago de internet', type: 'expense', is_active: true, deleted_at: null }
+    ];
+
+    // A. Lemon Cash real (-S/ 0.20) con "Mensaje\njabón" entre CCI y N° de operación
+    const lemonSoap = parseOcrSharePayload({
+      source: 'ocr_share',
+      text: [
+        'Constancia de envío',
+        'PEN 0.20',
+        'Destino',
+        'Yape',
+        'Enviado por',
+        'Daniel Elías Diaz',
+        'Persona destinataria',
+        'N° de teléfono',
+        '987654321',
+        'CCI',
+        '00219100123456789012',
+        'Mensaje',
+        'jabón',
+        'N° de operación',
+        '2026120308002109224152697676',
+        'ID de la transacción',
+        '730b3903-9ef2-44e5-93a9-56ad25f8ec58',
+        'LEMON'
+      ]
+    });
+    assert.equal(lemonSoap.ok, true);
+    assert.equal(lemonSoap.kind, OPERATION_KINDS.EXPENSE);
+    assert.equal(lemonSoap.source_account_key, SUPPORTED_ACCOUNTS.LEMON_CASH);
+    assert.equal(lemonSoap.amount_cents, 20);
+    assert.equal(lemonSoap.note, 'jabón');
+    assert.equal(lemonSoap.description, 'jabón (Lemon Cash)');
+    const soapCat = matchExpenseCategoryOcr(lemonSoap.merchant, userCategories, lemonSoap.category_hint, lemonSoap.note);
+    assert.equal(soapCat.id, 'cat-clean', 'Debe asignar Aseo y lavandería por la nota "jabón"');
+
+    // B. Yape real (-S/ 0.10) con nota entre fecha/hora ("03 dic. 2026 | 07:53 a. m.") y "CÓDIGO DE SEGURIDAD" + ícono suelto
+    const yapePaper = parseOcrSharePayload({
+      source: 'ocr_share',
+      text: [
+        '¡Yapeaste!',
+        'S/ 0.10',
+        'Alberto Tor*',
+        '03 dic. 2026 | 07:53 a. m.',
+        '💬',
+        'PAPEL HIGIENICO',
+        'CÓDIGO DE SEGURIDAD',
+        '4',
+        '8',
+        '2',
+        'Nro. de operación',
+        '05512233'
+      ]
+    });
+    assert.equal(yapePaper.ok, true);
+    assert.equal(yapePaper.kind, OPERATION_KINDS.EXPENSE);
+    assert.equal(yapePaper.source_account_key, SUPPORTED_ACCOUNTS.YAPE);
+    assert.equal(yapePaper.amount_cents, 10);
+    assert.equal(yapePaper.merchant, 'Alberto Tor*');
+    assert.equal(yapePaper.note, 'PAPEL HIGIENICO');
+    assert.equal(yapePaper.description, 'PAPEL HIGIENICO (Yape)');
+    const paperCat = matchExpenseCategoryOcr(yapePaper.merchant, userCategories, yapePaper.category_hint, yapePaper.note);
+    assert.equal(paperCat.id, 'cat-clean', 'Debe asignar Aseo y lavandería por la nota "PAPEL HIGIENICO"');
+
+    // C. Campo opcional "note" enviado desde MacroDroid
+    const macroNote = parseOcrSharePayload({
+      source: 'ocr_share',
+      text: ['¡Yapeaste!', 'S/ 15.00', 'Bodega Doña Rosa', '03 dic. 2026 | 08:10 a. m.'],
+      note: 'Shampoo y detergente'
+    });
+    assert.equal(macroNote.ok, true);
+    assert.equal(macroNote.note, 'Shampoo y detergente');
+    assert.equal(macroNote.description, 'Shampoo y detergente (Yape)');
+    const macroCat = matchExpenseCategoryOcr(macroNote.merchant, userCategories, macroNote.category_hint, macroNote.note);
+    assert.equal(macroCat.id, 'cat-clean');
+
+    // D. Transferencia propia Yape -> Dale (*** *** 707) incluso con nota entre fecha y CÓDIGO DE SEGURIDAD
+    const yapeToDaleWithNote = parseOcrSharePayload({
+      source: 'ocr_share',
+      text: [
+        '¡Yapeaste!',
+        'Daniel Elías Diaz',
+        'S/ 1',
+        '03 dic. 2026 | 08:15 a. m.',
+        '💬 Recarga Lemon',
+        'CÓDIGO DE SEGURIDAD',
+        'Nro. de celular',
+        'Destino',
+        'Nro. de operación',
+        '*** *** 707',
+        'Dale',
+        '09998877'
+      ]
+    });
+    assert.equal(yapeToDaleWithNote.ok, true);
+    assert.equal(yapeToDaleWithNote.kind, OPERATION_KINDS.TRANSFER);
+    assert.equal(yapeToDaleWithNote.source_account_key, SUPPORTED_ACCOUNTS.YAPE);
+    assert.equal(yapeToDaleWithNote.destination_account_key, SUPPORTED_ACCOUNTS.LEMON_CASH);
+    assert.equal(yapeToDaleWithNote.note, 'Recarga Lemon');
+  });
 });
