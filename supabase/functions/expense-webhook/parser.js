@@ -552,8 +552,8 @@ function isDateOrTimeLine(line) {
 
 function cleanNoteLine(line) {
   return String(line || '')
-    // Quitar emojis e íconos sueltos al inicio y al final (ej. "💬 PAPEL HIGIENICO" -> "PAPEL HIGIENICO")
-    .replace(/^[^\p{L}\p{N}]+/gu, '')
+    // Quitar emojis e íconos sueltos al inicio y al final (ej. "💬 PAPEL HIGIENICO" -> "PAPEL HIGIENICO"), conservando paréntesis (ej. "personal ( camisa)")
+    .replace(/^[^\p{L}\p{N}(]+/gu, '')
     .replace(/[^\p{L}\p{N}!?.)]+$/gu, '')
     .replace(/\s+/g, ' ')
     .trim()
@@ -682,6 +682,10 @@ export function matchExpenseCategoryOcr(merchant, categories = [], explicitCateg
     {
       keywords: /jabon|papel\s*higienico|shampoo|champu|detergente|lavanderia|aseo|suavizante|lejia|desinfectante|pasta\s*dental|cepillo|desodorante|limpieza|escoba|trapeador|esponja/i,
       catPattern: /aseo|lavander|limpieza/i
+    },
+    {
+      keywords: /\b(?:personal|gustos?|extras?|ropa|camisas?|antojos?|pantalon(?:es)?|polos?|zapatillas?|zapatos?|casacas?|prendas?|caprichos?)\b/i,
+      catPattern: /gustos(?:\s*y\s*otros)?/i
     },
     {
       keywords: /uber(?!\s*eats)|indrive|cabify|didi|yango|taxi|metropolitano|linea\s*1|tren|grifo|primax|repsol|petroper|pecsa|peaje|estacionamiento|cochera|combustible|gasolina|pasaje|bus\b/i,

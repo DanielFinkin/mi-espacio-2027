@@ -639,4 +639,74 @@ Pagaste USD 15.00 en Amazon`
     assert.equal(yapeToDaleWithNote.destination_account_key, SUPPORTED_ACCOUNTS.LEMON_CASH);
     assert.equal(yapeToDaleWithNote.note, 'Recarga Lemon');
   });
+
+  it('13. asigna Gustos y Otros para notas con personal, gusto(s), extra, ropa, camisa o antojo conservando el texto completo (ej. personal ( camisa))', () => {
+    const categoriesWithGustos = [
+      { id: 'cat-food', name: 'Alimentación y Supermercado', type: 'expense', is_active: true, deleted_at: null },
+      { id: 'cat-clean', name: 'Aseo y lavandería', type: 'expense', is_active: true, deleted_at: null },
+      { id: 'cat-gustos', name: 'Gustos y Otros', type: 'expense', is_active: true, deleted_at: null }
+    ];
+
+    // A. Yape con nota "personal ( camisa)"
+    const yapePersonal = parseOcrSharePayload({
+      source: 'ocr_share',
+      text: [
+        '¡Yapeaste!',
+        'S/ 45.00',
+        'Tienda Central',
+        '03 dic. 2026 | 08:30 a. m.',
+        '💬 personal ( camisa)',
+        'CÓDIGO DE SEGURIDAD',
+        'Nro. de operación',
+        '07788991'
+      ]
+    });
+    assert.equal(yapePersonal.ok, true);
+    assert.equal(yapePersonal.note, 'personal ( camisa)');
+    assert.equal(yapePersonal.description, 'personal ( camisa) (Yape)');
+    const catPersonal = matchExpenseCategoryOcr(
+      yapePersonal.merchant,
+      categoriesWithGustos,
+      yapePersonal.category_hint,
+      yapePersonal.note
+    );
+    assert.equal(catPersonal.id, 'cat-gustos', 'Debe asignar Gustos y Otros para "personal ( camisa)"');
+
+    // B. Lemon Cash con Mensaje "antojo de helado" y variantes (gusto, gustos, extra, ropa, camisa)
+    const lemonAntojo = parseOcrSharePayload({
+      source: 'ocr_share',
+      text: [
+        'Constancia de envío',
+        'PEN 12.50',
+        'Destino',
+        'Yape',
+        'Enviado por',
+        'Daniel Elías Diaz',
+        'Persona destinataria',
+        'Heladería Sol',
+        'Mensaje',
+        'antojo de helado',
+        'N° de operación',
+        '2026120308350011223344556677',
+        'LEMON'
+      ]
+    });
+    assert.equal(lemonAntojo.ok, true);
+    assert.equal(lemonAntojo.note, 'antojo de helado');
+    assert.equal(lemonAntojo.description, 'antojo de helado (Lemon Cash)');
+    assert.equal(
+      matchExpenseCategoryOcr(lemonAntojo.merchant, categoriesWithGustos, null, lemonAntojo.note).id,
+      'cat-gustos'
+    );
+
+    for (const kw of ['gusto', 'gustos del finde', 'gasto extra', 'ropa de verano', 'camisa blanca']) {
+      const cat = matchExpenseCategoryOcr('Comercio Varios', categoriesWithGustos, null, kw);
+      assert.equal(cat.id, 'cat-gustos', `Debe asignar Gustos y Otros para nota "${kw}"`);
+    }
+
+    // C. Si Gustos y Otros no existe en las categorías del usuario, hace fallback sin fallar
+    const categoriesWithoutGustos = categoriesWithGustos.filter((c) => c.id !== 'cat-gustos');
+    const fallbackCat = matchExpenseCategoryOcr('Tienda Central', categoriesWithoutGustos, null, 'personal ( camisa)');
+    assert.equal(fallbackCat.id, 'cat-food');
+  });
 });
