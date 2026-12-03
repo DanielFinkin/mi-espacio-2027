@@ -709,4 +709,121 @@ Pagaste USD 15.00 en Amazon`
     const fallbackCat = matchExpenseCategoryOcr('Tienda Central', categoriesWithoutGustos, null, 'personal ( camisa)');
     assert.equal(fallbackCat.id, 'cat-food');
   });
+
+  it('14. casos reales en vivo: Lemon Cash Mensaje personal(teclado) ignorando PEN 0.20/destinatario y Yape limpiando "F " + "cÓDIGOo DE SEGURIDAD"', () => {
+    const userCategories = [
+      { id: 'cat-food', name: 'Alimentación y Supermercado', type: 'expense', is_active: true, deleted_at: null },
+      { id: 'cat-clean', name: 'Aseo y lavandería', type: 'expense', is_active: true, deleted_at: null },
+      { id: 'cat-gustos', name: 'Gustos y Otros', type: 'expense', is_active: true, deleted_at: null }
+    ];
+
+    // A. Lemon Cash real PEN 0.20 en 2 columnas donde PEN 0.20 y el destinatario aparecen entre Mensaje y personal(teclado)
+    const lemonLive2Col = parseOcrSharePayload({
+      source: 'ocr_share',
+      text: [
+        'Constancia de envío',
+        'Enviado por',
+        'Daniel Elías Diaz',
+        'Persona destinataria',
+        'Nombre',
+        'Alberto Precentacion Torres Saldivar',
+        'Destino',
+        'Yape',
+        'CCI',
+        '00219100123456789012',
+        'Mensaje',
+        'Monto',
+        'PEN 0.20',
+        'Alberto Precentacion Torres Saldivar',
+        'personal(teclado)',
+        'N° de operación',
+        '2026120308505709224152372825',
+        'ID de la transacción',
+        'F3AE1B95-D6DB-41A8-BAE8-4EF44A52E5BF',
+        'LEMON'
+      ]
+    });
+    assert.equal(lemonLive2Col.ok, true);
+    assert.equal(lemonLive2Col.amount_cents, 20);
+    assert.equal(lemonLive2Col.source_account_key, SUPPORTED_ACCOUNTS.LEMON_CASH);
+    assert.equal(lemonLive2Col.note, 'personal(teclado)', 'No debe capturar PEN 0.20 ni el destinatario como nota');
+    assert.equal(lemonLive2Col.description, 'personal(teclado) (Lemon Cash)');
+    assert.equal(
+      matchExpenseCategoryOcr(lemonLive2Col.merchant, userCategories, null, lemonLive2Col.note).id,
+      'cat-gustos',
+      'Debe asignar Gustos y Otros cuando la nota empieza por personal(teclado)'
+    );
+
+    // B. Lemon Cash inline "Mensaje: personal (teclado)" y soporte de categoría alternativa "Gastos personales"
+    const lemonInline = parseOcrSharePayload({
+      source: 'ocr_share',
+      text: [
+        'Constancia de envío',
+        'PEN 0.20',
+        'Enviado por',
+        'Daniel Elías Diaz',
+        'Persona destinataria',
+        'Alberto Precentacion Torres Saldivar',
+        'Mensaje: personal (teclado)',
+        'LEMON'
+      ]
+    });
+    assert.equal(lemonInline.note, 'personal (teclado)');
+    assert.equal(lemonInline.description, 'personal (teclado) (Lemon Cash)');
+    const altCategories = [
+      { id: 'cat-food', name: 'Alimentación y Supermercado', type: 'expense', is_active: true, deleted_at: null },
+      { id: 'cat-personal', name: 'Gastos personales', type: 'expense', is_active: true, deleted_at: null }
+    ];
+    assert.equal(
+      matchExpenseCategoryOcr(lemonInline.merchant, altCategories, null, lemonInline.note).id,
+      'cat-personal'
+    );
+
+    // C. Yape real S/ 0.10 con "F aseo (papel toalla) cÓDIGOo DE SEGURIDAD" en una sola línea
+    const yapeOneLine = parseOcrSharePayload({
+      source: 'ocr_share',
+      text: [
+        '¡Yapeaste!',
+        'S/ 0.10',
+        'Alberto Tor*',
+        '03 dic. 2026 | 08:48 a. m.',
+        'F aseo (papel toalla) cÓDIGOo DE SEGURIDAD',
+        '4',
+        '8',
+        '2'
+      ]
+    });
+    assert.equal(yapeOneLine.ok, true);
+    assert.equal(yapeOneLine.note, 'aseo (papel toalla)');
+    assert.equal(yapeOneLine.description, 'aseo (papel toalla) (Yape)');
+    assert.equal(
+      matchExpenseCategoryOcr(yapeOneLine.merchant, userCategories, null, yapeOneLine.note).id,
+      'cat-clean'
+    );
+
+    // D. Yape real con "F aseo (papel toalla)" y "cÓDIGOo DE SEGURIDAD" en líneas separadas
+    const yapeTwoLines = parseOcrSharePayload({
+      source: 'ocr_share',
+      text: [
+        '¡Yapeaste!',
+        'S/ 0.10',
+        'Alberto Tor*',
+        '03 dic. 2026 | 08:48 a. m.',
+        'F aseo (papel toalla)',
+        'cÓDIGOo DE SEGURIDAD',
+        '4',
+        '8',
+        '2',
+        'Nro. de operación',
+        '09911223'
+      ]
+    });
+    assert.equal(yapeTwoLines.ok, true);
+    assert.equal(yapeTwoLines.note, 'aseo (papel toalla)');
+    assert.equal(yapeTwoLines.description, 'aseo (papel toalla) (Yape)');
+    assert.equal(
+      matchExpenseCategoryOcr(yapeTwoLines.merchant, userCategories, null, yapeTwoLines.note).id,
+      'cat-clean'
+    );
+  });
 });

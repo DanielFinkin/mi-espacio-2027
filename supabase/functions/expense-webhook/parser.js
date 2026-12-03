@@ -285,7 +285,7 @@ export function detectOriginAccount(rawText, explicitOrigin = null) {
 
   // 1. PRIORIDAD ABSOLUTA a señales de Lemon Cash ("Constancia de envío", "Persona destinataria", "Enviado por", logo LEMON fuera de destino)
   //    Nunca confundir "Destino: Yape" con origen Yape cuando el comprobante es de Lemon Cash.
-  const isOutgoingYapeReceipt = /(?:¡?\s*yapeaste!?|c[oó]digo\s+de\s+seguridad|comprobante\s+yape)/i.test(text);
+  const isOutgoingYapeReceipt = /(?:¡?\s*yapeaste!?|c[oó0]d[ií1]g[oó0]{1,2}\s+de\s+segur[ií1]dad|comprobante\s+yape)/i.test(text);
   const hasLemonBrandOutsideDest = /\blemon(?:\s*cash|\s*card|\s*per[uú])?\b/i.test(nonDestText);
   const hasLemonVoucherMarkers =
     /constancia\s+(?:de\s+)?env[ií]o|persona\s+destinataria/i.test(text) ||
@@ -550,37 +550,72 @@ function isDateOrTimeLine(line) {
   return false;
 }
 
-function cleanNoteLine(line) {
-  return String(line || '')
-    // Quitar emojis e íconos sueltos al inicio y al final (ej. "💬 PAPEL HIGIENICO" -> "PAPEL HIGIENICO"), conservando paréntesis (ej. "personal ( camisa)")
+const YAPE_NOTE_STOP_REGEX =
+  /(?:c[oó0]d[ií1]g[oó0]{1,2}\s*(?:de\s*)?segur[ií1]dad|\bc[oó0]d[ií1]g[oó0]{1,2}\b|\bsegur[ií1]dad\b|datos\s+de\s+la\s+(?:transacci[oó0]n|operaci[oó0]n)|nro\.?\s*(?:de\s*)?(?:celular|operaci[oó0]n)|n[°º]?\s*(?:de\s*)?(?:celular|operaci[oó0]n)|\bdestino\b)/i;
+
+function stripYapeStopMarkers(line) {
+  const s = String(line || '');
+  const m = s.match(YAPE_NOTE_STOP_REGEX);
+  if (m && typeof m.index === 'number') {
+    return s.slice(0, m.index).trim();
+  }
+  return s;
+}
+
+function cleanNoteLine(line, { stripYapeMarkers = false } = {}) {
+  const base = stripYapeMarkers ? stripYapeStopMarkers(line) : String(line || '');
+  let cleaned = base
+    // Quitar emojis e íconos sueltos al inicio y al final (ej. "💬 PAPEL HIGIENICO" -> "PAPEL HIGIENICO"), conservando paréntesis (ej. "personal ( camisa)", "personal(teclado)")
     .replace(/^[^\p{L}\p{N}(]+/gu, '')
     .replace(/[^\p{L}\p{N}!?.)]+$/gu, '')
     .replace(/\s+/g, ' ')
-    .trim()
-    .substring(0, 120);
+    .trim();
+
+  // Limpiar carácter suelto al inicio por ícono OCR mal leído (ej. "F aseo (papel toalla)" -> "aseo (papel toalla)")
+  // Conserva preposición "a"/"A", conjunción "y"/"Y" y cantidades numéricas ("2 panes").
+  cleaned = cleaned
+    .replace(/^(?:[B-XZbcdfghjklmnpqrstvwxz]\s+)+/, '')
+    .replace(/^[^\p{L}\p{N}(]+/gu, '')
+    .trim();
+
+  return cleaned.substring(0, 120);
 }
 
-function isValidNoteCandidate(rawLine) {
+function isCurrencyAmountLine(line) {
+  const norm = normalizeForMatch(line).toLowerCase();
+  if (/^(?:s\s*\/\.?|pen|usd|us\$|\$|ars|eur)\s*\d+(?:[.,\s]\d+)*$/i.test(norm)) return true;
+  if (/^\d+(?:[.,\s]\d+)*\s*(?:soles|pen|usd|ars|eur)$/i.test(norm)) return true;
+  return false;
+}
+
+function isValidNoteCandidate(rawLine, { stripYapeMarkers = false, merchant = null } = {}) {
   if (!rawLine || typeof rawLine !== 'string') return false;
-  if (isBoilerplateLine(rawLine) || isDateOrTimeLine(rawLine)) return false;
-  const cleaned = cleanNoteLine(rawLine);
+  const candidateBase = stripYapeMarkers ? stripYapeStopMarkers(rawLine) : rawLine;
+  if (!candidateBase.trim()) return false;
+  if (isCurrencyAmountLine(candidateBase) || isBoilerplateLine(candidateBase) || isDateOrTimeLine(candidateBase)) {
+    return false;
+  }
+  const cleaned = cleanNoteLine(candidateBase, { stripYapeMarkers });
   if (!cleaned || cleaned.length < 2) return false;
-  if (isBoilerplateLine(cleaned) || isDateOrTimeLine(cleaned)) return false;
-  // Exigir al menos 2 letras/dígitos y no ser solo números/UUID/CCI
+  if (isCurrencyAmountLine(cleaned) || isBoilerplateLine(cleaned) || isDateOrTimeLine(cleaned)) return false;
+  // Exigir al menos 2 letras y no ser solo números/UUID/CCI
   if (!/[\p{L}]{2,}/u.test(cleaned)) return false;
   if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleaned)) return false;
   if (/^\d{6,}$/.test(cleaned)) return false;
+  if (merchant && normalizeForMatch(cleaned).toLowerCase() === normalizeForMatch(merchant).toLowerCase()) {
+    return false;
+  }
   return true;
 }
 
 /**
  * Extrae el mensaje/nota del comprobante OCR:
  *  - Lemon Cash: valor de la etiqueta "Mensaje" (entre CCI y N° de operación), en la misma línea,
- *    línea siguiente o en formato 2 columnas.
+ *    línea siguiente o en formato 2 columnas (ignorando montos como "PEN 0.20", titular y destinatario).
  *  - Yape: texto libre ubicado entre la línea de fecha/hora (ej. "03 dic. 2026 | 07:53 a. m.")
- *    y "CÓDIGO DE SEGURIDAD" (ignorando íconos/emojis sueltos).
+ *    y "CÓDIGO DE SEGURIDAD" (limpiando íconos/caracteres sueltos como "F " y recortando desde CÓDIGO/SEGURIDAD).
  */
-export function extractNoteFromOcr(rawText, originKey = null) {
+export function extractNoteFromOcr(rawText, originKey = null, merchant = null) {
   const text = String(rawText || '').trim();
   if (!text) return null;
 
@@ -593,30 +628,39 @@ export function extractNoteFromOcr(rawText, originKey = null) {
   const msgLabelIdx = lines.findIndex((l) => /^mensaje\b/i.test(normalizeForMatch(l)));
   if (msgLabelIdx !== -1) {
     const labelLine = lines[msgLabelIdx];
-    const inlineMatch = labelLine.match(/^mensaje\s*[:\-]?\s+(.+)$/i);
-    if (inlineMatch && inlineMatch[1] && isValidNoteCandidate(inlineMatch[1])) {
+    const inlineMatch = labelLine.match(/^mensaje(?:\s*[:\-]\s*|\s+)(.+)$/i);
+    if (inlineMatch && inlineMatch[1] && isValidNoteCandidate(inlineMatch[1], { merchant })) {
       return cleanNoteLine(inlineMatch[1]);
     }
 
-    // Buscar en la línea siguiente (formato 1 columna: "Mensaje\njabón")
-    if (msgLabelIdx + 1 < lines.length && isValidNoteCandidate(lines[msgLabelIdx + 1])) {
+    // Buscar en la línea siguiente (formato 1 columna: "Mensaje\njabón" o "Mensaje\npersonal(teclado)")
+    if (msgLabelIdx + 1 < lines.length && isValidNoteCandidate(lines[msgLabelIdx + 1], { merchant })) {
       return cleanNoteLine(lines[msgLabelIdx + 1]);
     }
 
-    // Fallback 2 columnas: "CCI\nMensaje\nN° de operación\n<cci>\njabón\n<opCode>"
-    for (let i = msgLabelIdx + 1; i < Math.min(lines.length, msgLabelIdx + 7); i++) {
+    // Fallback 2 columnas: "CCI\nMensaje\nN° de operación\n<cci>\npersonal(teclado)\n<opCode>"
+    for (let i = msgLabelIdx + 1; i < Math.min(lines.length, msgLabelIdx + 16); i++) {
       const candidate = lines[i];
       if (/^lemon(?:\s*cash|\s*per[uú])?$/i.test(normalizeForMatch(candidate))) break;
-      if (isValidNoteCandidate(candidate) && !isOwnerName(candidate)) {
+      if (isValidNoteCandidate(candidate, { merchant }) && !isOwnerName(candidate)) {
         return cleanNoteLine(candidate);
       }
+    }
+
+    // Último recurso si ML Kit leyó la celda de valor justo una línea antes de "Mensaje"
+    if (
+      msgLabelIdx > 0 &&
+      isValidNoteCandidate(lines[msgLabelIdx - 1], { merchant }) &&
+      !isOwnerName(lines[msgLabelIdx - 1])
+    ) {
+      return cleanNoteLine(lines[msgLabelIdx - 1]);
     }
   }
 
   // 2. Comprobantes Yape: texto entre la línea de fecha/hora y "CÓDIGO DE SEGURIDAD"
   const isYape =
     originKey === SUPPORTED_ACCOUNTS.YAPE ||
-    /(?:¡?\s*yapeaste!?|c[oó]digo\s+de\s+seguridad|comprobante\s+yape)/i.test(text);
+    /(?:¡?\s*yapeaste!?|c[oó0]d[ií1]g[oó0]{1,2}\s+de\s+segur[ií1]dad|comprobante\s+yape)/i.test(text);
 
   if (isYape) {
     const dateIdx = lines.findIndex((l) => isDateOrTimeLine(l));
@@ -627,22 +671,24 @@ export function extractNoteFromOcr(rawText, originKey = null) {
         startIdx++;
       }
 
-      const endIdx = lines.findIndex(
-        (l, idx) =>
-          idx >= startIdx &&
-          /(?:c[oó]digo\s+de\s+seguridad|datos\s+de\s+la\s+(?:transacci[oó]n|operaci[oó]n)|nro\.?\s*(?:de\s*)?(?:celular|operaci[oó]n)|n[°º]?\s*(?:de\s*)?(?:celular|operaci[oó]n)|destino\b)/i.test(l)
-      );
-
-      if (endIdx !== -1 && endIdx > startIdx) {
-        const noteLines = [];
-        for (let i = startIdx; i < endIdx; i++) {
-          if (isValidNoteCandidate(lines[i])) {
-            noteLines.push(cleanNoteLine(lines[i]));
+      const noteLines = [];
+      for (let i = startIdx; i < Math.min(lines.length, startIdx + 8); i++) {
+        const rawLine = lines[i];
+        const stopMatch = rawLine.match(YAPE_NOTE_STOP_REGEX);
+        if (stopMatch) {
+          const beforeStop = rawLine.slice(0, stopMatch.index).trim();
+          if (beforeStop && isValidNoteCandidate(beforeStop, { stripYapeMarkers: true, merchant })) {
+            noteLines.push(cleanNoteLine(beforeStop, { stripYapeMarkers: true }));
           }
+          break;
         }
-        if (noteLines.length > 0) {
-          return noteLines.join(' ').trim().substring(0, 120);
+        if (isValidNoteCandidate(rawLine, { stripYapeMarkers: true, merchant })) {
+          noteLines.push(cleanNoteLine(rawLine, { stripYapeMarkers: true }));
         }
+      }
+
+      if (noteLines.length > 0) {
+        return cleanNoteLine(noteLines.join(' '), { stripYapeMarkers: true });
       }
     }
   }
@@ -653,12 +699,13 @@ export function extractNoteFromOcr(rawText, originKey = null) {
 function isBoilerplateLine(line) {
   const norm = normalizeForMatch(line).toLowerCase();
   if (norm.length < 2) return true;
+  if (isCurrencyAmountLine(line)) return true;
   if (/^\d{1,2}\s+(?:de\s+)?(?:ene|feb|mar|abr|may|jun|jul|ago|sep|set|oct|nov|dic)/i.test(norm)) return true;
   if (/^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}/.test(norm)) return true;
   if (/^\d{1,2}:\d{2}/.test(norm)) return true;
   if (/^\d+(?:[.,\s\-]\d+)*$/.test(norm)) return true;
   if (PHONE_892_REGEX.test(line) || PHONE_707_REGEX.test(line)) return true;
-  if (/^(?:s\/|pen|usd|\d+[.,]\d+|\*+\d+|cci|mensaje|cuenta\s+origen|destino|enviado\s+por|remitente|persona\s+destinataria|destinatario|nombre|nombre\s+completo|constancia\s+de\s+envio|fecha\s+y\s+hora|comision|tipo\s+de\s+operacion|datos\s+de\s+la\s+(?:operacion|transaccion)|id\s+de\s+(?:la\s+)?transaccion|id\s+de\s+operacion|n(?:ro\.?|[uú]mero|\.?[°ºo.])?\s*(?:de\s*)?(?:operaci|celular|telefono|cuenta|comprobante|transacci).*|codigo\s+de\s+operaci.*|codigo\s+de\s+seguridad|compartir|volver|ir\s+al\s+inicio|operacion\s+exitosa|pago\s+exitoso|transferencia\s+exitosa|enviado|gratis|sin\s+comision|yape|yapeaste!?|¡yapeaste!?|plin|lemon|lemon\s+cash|dale|bbva|interbank)$/i.test(norm)) {
+  if (/^(?:s\/|pen|usd|\d+[.,]\d+|\*+\d+|cci|mensaje|monto|importe|total|subtotal|moneda|cuenta\s+origen|destino|enviado\s+por|remitente|persona\s+destinataria|destinatario|nombre|nombre\s+completo|constancia\s+de\s+envio|fecha\s+y\s+hora|comision|tipo\s+de\s+operacion|datos\s+de\s+la\s+(?:operacion|transaccion)|id\s+de\s+(?:la\s+)?transaccion|id\s+de\s+operacion|n(?:ro\.?|[uú]mero|\.?[°ºo.])?\s*(?:de\s*)?(?:operaci|celular|telefono|cuenta|comprobante|transacci).*|c[oó0]d[ií1]g[oó0]{1,2}\s+(?:de\s+)?(?:operaci|segur).*|segur[ií1]dad|compartir|volver|ir\s+al\s+inicio|operacion\s+exitosa|pago\s+exitoso|transferencia\s+exitosa|enviado|enviaste|gratis|sin\s+comision|yape|yapeaste!?|¡yapeaste!?|plin|lemon|lemon\s+cash|dale|bbva|interbank)$/i.test(norm)) {
     return true;
   }
   return false;
@@ -676,16 +723,26 @@ export function matchExpenseCategoryOcr(merchant, categories = [], explicitCateg
     if (direct) return direct;
   }
 
+  const noteNorm = normalizeForMatch(note || '').toLowerCase();
+  const gustosCatPattern = /gustos(?:\s*y\s*otros)?|gastos?\s*personales|(?<![a-z])personal(?![a-z])/i;
+
+  // Prioridad directa cuando la nota empieza explícitamente por "personal", "gusto(s)" o "extra(s)"
+  // (soporta "personal(teclado)", "personal ( camisa)", "gusto: café", "extra(regalo)", etc.)
+  if (/^(?:personal|gustos?|extras?)(?![a-z])/i.test(noteNorm)) {
+    const gustosCat = activeExpenses.find((c) => gustosCatPattern.test(normalizeForMatch(c.name)));
+    if (gustosCat) return gustosCat;
+  }
+
   const text = normalizeForMatch(`${note || ''} ${merchant || ''}`).toLowerCase();
 
   const specificRules = [
     {
-      keywords: /jabon|papel\s*higienico|shampoo|champu|detergente|lavanderia|aseo|suavizante|lejia|desinfectante|pasta\s*dental|cepillo|desodorante|limpieza|escoba|trapeador|esponja/i,
+      keywords: /jabon|papel\s*higienico|papel\s*toalla|shampoo|champu|detergente|lavanderia|aseo|suavizante|lejia|desinfectante|pasta\s*dental|cepillo|desodorante|limpieza|escoba|trapeador|esponja/i,
       catPattern: /aseo|lavander|limpieza/i
     },
     {
-      keywords: /\b(?:personal|gustos?|extras?|ropa|camisas?|antojos?|pantalon(?:es)?|polos?|zapatillas?|zapatos?|casacas?|prendas?|caprichos?)\b/i,
-      catPattern: /gustos(?:\s*y\s*otros)?/i
+      keywords: /(?<![a-z])(?:personal|gustos?|extras?|ropa|camisas?|antojos?|pantalon(?:es)?|polos?|zapatillas?|zapatos?|casacas?|prendas?|caprichos?)(?![a-z])/i,
+      catPattern: gustosCatPattern
     },
     {
       keywords: /uber(?!\s*eats)|indrive|cabify|didi|yango|taxi|metropolitano|linea\s*1|tren|grifo|primax|repsol|petroper|pecsa|peaje|estacionamiento|cochera|combustible|gasolina|pasaje|bus\b/i,
@@ -850,7 +907,7 @@ export function parseOcrSharePayload(payload = {}, options = {}) {
   const explicitNote = (typeof payload.note === 'string' && payload.note.trim())
     ? cleanNoteLine(payload.note)
     : null;
-  const note = explicitNote || extractNoteFromOcr(ocrText, originKey);
+  const note = explicitNote || extractNoteFromOcr(ocrText, originKey, merchant);
   const opCodes = extractOperationCodes(ocrText);
   const opCode = opCodes[0] || null;
   const dedupKey = opCodes.length > 0 ? `op:${opCodes.join('|')}` : null;
