@@ -57,7 +57,8 @@ export class AccountRepository {
     }
 
     const existing = await getById(STORES.ACCOUNTS, account.id);
-    const now = new Date().toISOString();
+    const prevMs = existing?.updated_at ? Date.parse(existing.updated_at) : 0;
+    const now = new Date(Number.isFinite(prevMs) && prevMs >= Date.now() ? prevMs + 1 : Date.now()).toISOString();
 
     const recordToSave = {
       ...account,

@@ -327,12 +327,41 @@ export class SyncService {
   }
 
   /**
-   * Encola y ejecuta inmediatamente el DELETE en Supabase para uno o más registros eliminados.
-   * Garantiza que ningún pull posterior pueda resucitarlos.
+   * Sube inmediatamente a Supabase un subconjunto específico de registros locales (ej. cuentas revertidas tras anular una transferencia)
+   * ANTES de permitir cualquier pull, evitando que relojes desfasados pisen los saldos recién corregidos.
    */
-  deleteRemoteRecords(tableName, ids, { syncAfter = false } = {}) {
+  async pushLocalRecordsByIds(storeName, tableName, ids) {
+    const uniqueIds = Array.from(new Set((ids || []).filter(Boolean)));
+    if (uniqueIds.length === 0 || !this.client.isAuthenticated()) return 0;
+
+    const session = await this.client.ensureValidSession();
+    if (!session || !session.user?.id) return 0;
+
+    const userId = session.user.id;
+    const rowsToPush = [];
+    for (const id of uniqueIds) {
+      const localRec = await this.dbOps.getById(storeName, id);
+      if (localRec && !localRec.deleted_at) {
+        rowsToPush.push(toRemoteRow(tableName, localRec, userId));
+      }
+    }
+
+    if (rowsToPush.length > 0) {
+      await this.client.upsertRows(tableName, rowsToPush, 'user_id,id');
+    }
+    return rowsToPush.length;
+  }
+
+  /**
+   * Encola y ejecuta inmediatamente el DELETE en Supabase para uno o más registros eliminados.
+   * Opcionalmente sube de inmediato las cuentas afectadas (ej. ambos lados de una transferencia anulada)
+   * antes de permitir el siguiente pull.
+   */
+  deleteRemoteRecords(tableName, ids, { syncAfter = false, pushAccounts = [] } = {}) {
     const cleanIds = Array.from(new Set((ids || []).filter(Boolean)));
     if (cleanIds.length === 0) return Promise.resolve({ deleted: 0 });
+
+    const cleanAccountIds = Array.from(new Set((pushAccounts || []).filter(Boolean)));
 
     this.enqueuePendingDeletes(tableName, cleanIds);
 
@@ -341,7 +370,7 @@ export class SyncService {
       this._debounceTimer = null;
     }
 
-    const task = this._deleteChain
+    const deleteTask = this._deleteChain
       .catch(() => {})
       .then(async () => {
         if (this._isClearing || !this.client.isAuthenticated()) {
@@ -353,12 +382,9 @@ export class SyncService {
         }
         try {
           const res = await this.flushPendingDeletes();
-          if (syncAfter && !this._isClearing) {
-            if (this._inFlight) {
-              this._pendingSyncAfterFlight = true;
-            } else {
-              await this.syncAll();
-            }
+          // Subir de inmediato los saldos revertidos (ej. origen y destino de una transferencia anulada) antes de cualquier pull
+          if (cleanAccountIds.length > 0 && !this._isClearing) {
+            await this.pushLocalRecordsByIds(STORES.ACCOUNTS, 'accounts', cleanAccountIds);
           }
           return res;
         } catch (err) {
@@ -368,8 +394,22 @@ export class SyncService {
         }
       });
 
-    this._deleteChain = task;
-    return task;
+    this._deleteChain = deleteTask;
+
+    if (syncAfter) {
+      return deleteTask.then(async (res) => {
+        if (!res?.error && !this._isClearing && this.client.isAuthenticated()) {
+          if (this._inFlight) {
+            this._pendingSyncAfterFlight = true;
+          } else {
+            await this.syncAll();
+          }
+        }
+        return res;
+      });
+    }
+
+    return deleteTask;
   }
 
   getStatus() {
@@ -396,10 +436,14 @@ export class SyncService {
     if (this._started) return;
     this._started = true;
 
-    // 1. Listeners de eliminación inmediata (HTTP DELETE en Supabase antes de cualquier pull)
+    // 1. Listeners de eliminación inmediata (HTTP DELETE en Supabase + push de saldos revertidos antes de cualquier pull)
     this.bus.on('transaction:voided', (tx) => {
       if (this._isApplyingRemote || this._isClearing || !tx?.id) return;
-      this.deleteRemoteRecords('transactions', [tx.id], { syncAfter: true });
+      const affectedAccountIds = [tx.account_id, tx.destination_account_id].filter(Boolean);
+      this.deleteRemoteRecords('transactions', [tx.id], {
+        pushAccounts: affectedAccountIds,
+        syncAfter: true
+      });
     });
 
     this.bus.on('account:deleted', (acc) => {
@@ -442,9 +486,14 @@ export class SyncService {
 
     this.bus.on('debt:payment_voided', (res) => {
       if (this._isApplyingRemote || this._isClearing) return;
-      const txIds = (res?.voidedTransactions || []).map((t) => t?.id).filter(Boolean);
+      const voided = res?.voidedTransactions || [];
+      const txIds = voided.map((t) => t?.id).filter(Boolean);
+      const affectedAccountIds = voided.flatMap((t) => [t?.account_id, t?.destination_account_id]).filter(Boolean);
       if (txIds.length > 0) {
-        this.deleteRemoteRecords('transactions', txIds, { syncAfter: true });
+        this.deleteRemoteRecords('transactions', txIds, {
+          pushAccounts: affectedAccountIds,
+          syncAfter: true
+        });
       }
     });
 

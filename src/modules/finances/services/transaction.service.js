@@ -17,6 +17,22 @@ import {
 } from '../models/transaction.model.js';
 import { eventBus } from '../../../core/events.js';
 
+/**
+ * Garantiza que cada mutación local avance estrictamente el timestamp `updated_at`
+ * respecto a los registros previos (inmune a clock skew entre navegador y servidor Supabase).
+ */
+function nextMonotonicTimestamp(...previousIsos) {
+  let maxMs = Date.now();
+  for (const iso of previousIsos) {
+    if (!iso) continue;
+    const parsed = Date.parse(iso);
+    if (Number.isFinite(parsed) && parsed >= maxMs) {
+      maxMs = parsed + 1;
+    }
+  }
+  return new Date(maxMs).toISOString();
+}
+
 export class TransactionService {
   constructor(repo = transactionRepository) {
     this.repo = repo;
@@ -154,19 +170,19 @@ export class TransactionService {
       function executeAtomicWrite(accOrigin, accDest) {
         try {
           const deltas = calculateAccountDeltas(entity);
-          const now = new Date().toISOString();
+          const now = nextMonotonicTimestamp(accOrigin.updated_at, accDest?.updated_at);
 
           // Mutación de cuenta origen
-          accOrigin.current_balance_cents += deltas.origin.deltaReal;
-          accOrigin.projected_balance_cents += deltas.origin.deltaProjected;
+          accOrigin.current_balance_cents = Math.trunc(Number(accOrigin.current_balance_cents || 0)) + deltas.origin.deltaReal;
+          accOrigin.projected_balance_cents = Math.trunc(Number(accOrigin.projected_balance_cents || 0)) + deltas.origin.deltaProjected;
           accOrigin.version = (accOrigin.version || 1) + 1;
           accOrigin.updated_at = now;
           storeAcc.put(accOrigin);
 
           // Mutación de cuenta destino (si aplica transferencia)
           if (accDest && deltas.destination) {
-            accDest.current_balance_cents += deltas.destination.deltaReal;
-            accDest.projected_balance_cents += deltas.destination.deltaProjected;
+            accDest.current_balance_cents = Math.trunc(Number(accDest.current_balance_cents || 0)) + deltas.destination.deltaReal;
+            accDest.projected_balance_cents = Math.trunc(Number(accDest.projected_balance_cents || 0)) + deltas.destination.deltaProjected;
             accDest.version = (accDest.version || 1) + 1;
             accDest.updated_at = now;
             storeAcc.put(accDest);
@@ -337,7 +353,11 @@ export class TransactionService {
             }
           }
 
-          const now = new Date().toISOString();
+          const now = nextMonotonicTimestamp(
+            oldTx.updated_at,
+            ...Array.from(accountsMap.values()).map((a) => a.updated_at)
+          );
+          newTx.updated_at = now;
 
           // A. Revertir efecto del movimiento anterior
           const oldReversal = calculateReversalDeltas(oldTx);
@@ -474,11 +494,14 @@ export class TransactionService {
           return abortWith(new Error('El movimiento ya ha sido anulado previamente.'));
         }
 
-        const now = new Date().toISOString();
-        const reversalDeltas = calculateReversalDeltas(txRecord);
+        const normalizedTx = {
+          ...txRecord,
+          amount_cents: Math.trunc(Number(txRecord.amount_cents))
+        };
+        const reversalDeltas = calculateReversalDeltas(normalizedTx);
 
-        // Leer cuenta origen
-        const reqOrigin = storeAcc.get(txRecord.account_id);
+        // Leer cuenta origen (y cuenta destino si es transferencia) antes de aplicar la reversión atómica
+        const reqOrigin = storeAcc.get(normalizedTx.account_id);
         reqOrigin.onerror = () => abortWith(reqOrigin.error);
 
         reqOrigin.onsuccess = () => {
@@ -487,14 +510,8 @@ export class TransactionService {
             return abortWith(new Error('Cuenta de origen asociada no encontrada.'));
           }
 
-          originAcc.current_balance_cents += reversalDeltas.origin.deltaReal;
-          originAcc.projected_balance_cents += reversalDeltas.origin.deltaProjected;
-          originAcc.version = (originAcc.version || 1) + 1;
-          originAcc.updated_at = now;
-          storeAcc.put(originAcc);
-
-          if (reversalDeltas.destination) {
-            const reqDest = storeAcc.get(txRecord.destination_account_id);
+          if (reversalDeltas.destination && reversalDeltas.destination.accountId) {
+            const reqDest = storeAcc.get(reversalDeltas.destination.accountId);
             reqDest.onerror = () => abortWith(reqDest.error);
 
             reqDest.onsuccess = () => {
@@ -503,16 +520,33 @@ export class TransactionService {
                 return abortWith(new Error('Cuenta de destino asociada no encontrada.'));
               }
 
-              destAcc.current_balance_cents += reversalDeltas.destination.deltaReal;
-              destAcc.projected_balance_cents += reversalDeltas.destination.deltaProjected;
+              const now = nextMonotonicTimestamp(normalizedTx.updated_at, originAcc.updated_at, destAcc.updated_at);
+
+              // Reversión exacta de transferencia: devolver al origen (+monto) y descontar del destino (-monto)
+              originAcc.current_balance_cents = Math.trunc(Number(originAcc.current_balance_cents || 0)) + reversalDeltas.origin.deltaReal;
+              originAcc.projected_balance_cents = Math.trunc(Number(originAcc.projected_balance_cents || 0)) + reversalDeltas.origin.deltaProjected;
+              originAcc.version = (originAcc.version || 1) + 1;
+              originAcc.updated_at = now;
+              storeAcc.put(originAcc);
+
+              destAcc.current_balance_cents = Math.trunc(Number(destAcc.current_balance_cents || 0)) + reversalDeltas.destination.deltaReal;
+              destAcc.projected_balance_cents = Math.trunc(Number(destAcc.projected_balance_cents || 0)) + reversalDeltas.destination.deltaProjected;
               destAcc.version = (destAcc.version || 1) + 1;
               destAcc.updated_at = now;
               storeAcc.put(destAcc);
 
-              finalizeVoid(txRecord, now);
+              finalizeVoid(normalizedTx, now);
             };
           } else {
-            finalizeVoid(txRecord, now);
+            const now = nextMonotonicTimestamp(normalizedTx.updated_at, originAcc.updated_at);
+
+            originAcc.current_balance_cents = Math.trunc(Number(originAcc.current_balance_cents || 0)) + reversalDeltas.origin.deltaReal;
+            originAcc.projected_balance_cents = Math.trunc(Number(originAcc.projected_balance_cents || 0)) + reversalDeltas.origin.deltaProjected;
+            originAcc.version = (originAcc.version || 1) + 1;
+            originAcc.updated_at = now;
+            storeAcc.put(originAcc);
+
+            finalizeVoid(normalizedTx, now);
           }
         };
       };

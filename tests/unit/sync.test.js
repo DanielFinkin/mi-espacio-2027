@@ -486,4 +486,108 @@ describe('Motor de Sincronización Bidireccional (sync.service.js)', () => {
     assert.equal(requests[2].method, 'DELETE');
     assert.equal(requests[2].url, 'https://demo.supabase.co/rest/v1/accounts?user_id=eq.user-uuid-99');
   });
+
+  it('8. Al anular una transferencia (transaction:voided), revierte ambos saldos (+origen, -destino) y los sube a Supabase antes del pull (incluso con clock skew)', async () => {
+    const localStores = new Map();
+    for (const t of SYNC_TABLES) localStores.set(t.store, new Map());
+    localStores.set(STORES.SYSTEM_METADATA, new Map());
+
+    const remoteTables = new Map();
+    for (const t of SYNC_TABLES) remoteTables.set(t.table, new Map());
+    remoteTables.set('workspace_profiles', new Map());
+
+    // Estado post-transferencia (Yape -> Lemon Cash por S/ 1.00 = 100¢) con reloj del servidor adelantado (+5 min)
+    const futureServerTs = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+    const monotonicAfterVoidTs = new Date(Date.parse(futureServerTs) + 1).toISOString();
+
+    // En Supabase todavía están los saldos antes de la anulación y la transferencia activa
+    remoteTables.get('accounts').set('acc-yape', {
+      user_id: 'usr-1', id: 'acc-yape', name: 'Yape', type: 'digital_wallet', currency: 'PEN',
+      initial_balance_cents: 236, current_balance_cents: 136, projected_balance_cents: 136, credit_limit_cents: 0,
+      include_in_net: true, is_active: true, version: 5, created_at: '2026-12-01T00:00:00Z', updated_at: futureServerTs, deleted_at: null
+    });
+    remoteTables.get('accounts').set('acc-lemon', {
+      user_id: 'usr-1', id: 'acc-lemon', name: 'Lemon Cash', type: 'digital_wallet', currency: 'PEN',
+      initial_balance_cents: 30450, current_balance_cents: 30550, projected_balance_cents: 30550, credit_limit_cents: 0,
+      include_in_net: true, is_active: true, version: 5, created_at: '2026-12-01T00:00:00Z', updated_at: futureServerTs, deleted_at: null
+    });
+    remoteTables.get('transactions').set('tx-tr-1', {
+      user_id: 'usr-1', id: 'tx-tr-1', type: 'transfer', amount_cents: 100,
+      account_id: 'acc-yape', destination_account_id: 'acc-lemon', category_id: null,
+      status: 'cleared', operation_date: '2026-12-02', description: 'Transferencia Yape → Lemon Cash (OCR)',
+      accounting_nature: 'operating', is_budgetable: false, metadata: null,
+      version: 1, created_at: futureServerTs, updated_at: futureServerTs, deleted_at: null
+    });
+
+    // Local ya aplicó voidTransaction (Yape: 136 + 100 = 236; Lemon Cash: 30550 - 100 = 30450)
+    localStores.get(STORES.ACCOUNTS).set('acc-yape', {
+      id: 'acc-yape', name: 'Yape', type: 'digital_wallet', currency: 'PEN',
+      initial_balance_cents: 236, current_balance_cents: 236, projected_balance_cents: 236, credit_limit_cents: 0,
+      include_in_net: true, is_active: true, version: 6, created_at: '2026-12-01T00:00:00Z', updated_at: monotonicAfterVoidTs, deleted_at: null
+    });
+    localStores.get(STORES.ACCOUNTS).set('acc-lemon', {
+      id: 'acc-lemon', name: 'Lemon Cash', type: 'digital_wallet', currency: 'PEN',
+      initial_balance_cents: 30450, current_balance_cents: 30450, projected_balance_cents: 30450, credit_limit_cents: 0,
+      include_in_net: true, is_active: true, version: 6, created_at: '2026-12-01T00:00:00Z', updated_at: monotonicAfterVoidTs, deleted_at: null
+    });
+    localStores.get(STORES.TRANSACTIONS).set('tx-tr-1', {
+      id: 'tx-tr-1', type: 'transfer', amount_cents: 100,
+      account_id: 'acc-yape', destination_account_id: 'acc-lemon', category_id: null,
+      status: 'cleared', operation_date: '2026-12-02', description: 'Transferencia Yape → Lemon Cash (OCR)',
+      accounting_nature: 'operating', is_budgetable: false, metadata: null,
+      version: 2, created_at: futureServerTs, updated_at: monotonicAfterVoidTs, deleted_at: monotonicAfterVoidTs
+    });
+
+    const callOrder = [];
+    const dbOps = {
+      getAll: async (store) => Array.from(localStores.get(store).values()),
+      getById: async (store, key) => localStores.get(store).get(key) || null,
+      putItem: async (store, item) => { localStores.get(store).set(item.key || item.id, item); },
+      putBatch: async (store, items) => { for (const item of items) localStores.get(store).set(item.id, item); }
+    };
+
+    const mockClient = {
+      isAuthenticated: () => true,
+      getUser: () => ({ id: 'usr-1' }),
+      ensureValidSession: async () => ({ access_token: 'jwt', user: { id: 'usr-1' } }),
+      fetchTable: async (table) => {
+        callOrder.push(`fetch:${table}`);
+        return Array.from(remoteTables.get(table).values());
+      },
+      upsertRows: async (table, rows) => {
+        callOrder.push(`upsert:${table}:${rows.map(r => r.id).sort().join(',')}`);
+        for (const r of rows) remoteTables.get(table).set(r.id || r.user_id, r);
+      },
+      deleteRowsByIds: async (table, ids) => {
+        callOrder.push(`delete:${table}:${ids.join(',')}`);
+        for (const id of ids) remoteTables.get(table).delete(id);
+      }
+    };
+
+    const bus = createMockBus();
+    const storage = createMemoryStorage();
+    const sync = new SyncService({ client: mockClient, dbOps, bus, storage });
+
+    // Ejecutar exactamente lo que dispara el listener transaction:voided
+    await sync.deleteRemoteRecords('transactions', ['tx-tr-1'], {
+      pushAccounts: ['acc-yape', 'acc-lemon'],
+      syncAfter: true
+    });
+
+    // Verificar orden estricto: DELETE tx -> UPSERT ambas cuentas -> luego pull/sync
+    assert.equal(callOrder[0], 'delete:transactions:tx-tr-1');
+    assert.equal(callOrder[1], 'upsert:accounts:acc-lemon,acc-yape');
+
+    // Verificar que AMBAS cuentas quedaron exactamente revertidas tanto en Supabase como en IndexedDB
+    assert.equal(remoteTables.get('transactions').has('tx-tr-1'), false);
+    assert.equal(remoteTables.get('accounts').get('acc-yape').current_balance_cents, 236);
+    assert.equal(remoteTables.get('accounts').get('acc-lemon').current_balance_cents, 30450);
+    assert.equal(localStores.get(STORES.ACCOUNTS).get('acc-yape').current_balance_cents, 236);
+    assert.equal(localStores.get(STORES.ACCOUNTS).get('acc-lemon').current_balance_cents, 30450);
+
+    // Patrimonio neto intacto: 236 + 30450 = 30686 (idéntico al estado previo a la transferencia: 136 + 30550 = 30686)
+    const netRemote = remoteTables.get('accounts').get('acc-yape').current_balance_cents +
+      remoteTables.get('accounts').get('acc-lemon').current_balance_cents;
+    assert.equal(netRemote, 30686);
+  });
 });

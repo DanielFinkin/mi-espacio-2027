@@ -226,21 +226,7 @@ export function detectOriginAccount(rawText, explicitOrigin = null) {
   const text = String(rawText || '');
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
 
-  // 1. Señal explícita de cuenta origen en el comprobante
-  const originLineMatch = text.match(
-    /(?:cuenta\s*(?:de\s*)?origen|desde\s*(?:tu\s*cuenta|cuenta)?|enviado\s*desde|pagado\s*con|banco\s*origen)\s*[:\-]?\s*([^\n]{2,80})/i
-  );
-  if (originLineMatch && originLineMatch[1]) {
-    const key = resolveAccountKeyFromHint(originLineMatch[1]);
-    if (key) return key;
-  }
-
-  // 2. Señal inequívoca de voucher Yape saliente ("¡Yapeaste!", "Código de seguridad")
-  if (/(?:¡?\s*yapeaste!?|c[oó]digo\s+de\s+seguridad|comprobante\s+yape)/i.test(text)) {
-    return SUPPORTED_ACCOUNTS.YAPE;
-  }
-
-  // 3. Señal inequívoca de comprobante saliente de Lemon Cash ("Constancia de envío", "Persona destinataria", "Enviado por" o logo LEMON)
+  // Construir índices de líneas de Destino (incluyendo la línea siguiente si la etiqueta viene sola, ej. "Destino\nYape")
   const destIdx = new Set();
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -258,12 +244,30 @@ export function detectOriginAccount(rawText, explicitOrigin = null) {
   const nonDestLines = lines.filter((_, idx) => !destIdx.has(idx));
   const nonDestText = normalizeForMatch(nonDestLines.join(' ')).toLowerCase();
 
-  if (
-    /constancia\s+de\s+env[ií]o|persona\s+destinataria/i.test(text) ||
-    (/\benviado\s+por\b/i.test(text) && !/\b(?:interbank|bbva)\b/i.test(nonDestText)) ||
-    nonDestLines.some((l) => /^lemon(?:\s*cash|\s*card)?$/i.test(normalizeForMatch(l)))
-  ) {
+  // 1. PRIORIDAD ABSOLUTA a señales de Lemon Cash ("Constancia de envío", "Persona destinataria", "Enviado por", logo LEMON fuera de destino)
+  //    Nunca confundir "Destino: Yape" con origen Yape cuando el comprobante es de Lemon Cash.
+  const isOutgoingYapeReceipt = /(?:¡?\s*yapeaste!?|c[oó]digo\s+de\s+seguridad|comprobante\s+yape)/i.test(text);
+  const hasLemonBrandOutsideDest = /\blemon(?:\s*cash|\s*card|\s*per[uú])?\b/i.test(nonDestText);
+  const hasLemonVoucherMarkers =
+    /constancia\s+(?:de\s+)?env[ií]o|persona\s+destinataria/i.test(text) ||
+    (/\benviado\s+por\b/i.test(text) && !/\b(?:interbank|bbva)\b/i.test(nonDestText));
+
+  if (!isOutgoingYapeReceipt && (hasLemonVoucherMarkers || hasLemonBrandOutsideDest)) {
     return SUPPORTED_ACCOUNTS.LEMON_CASH;
+  }
+
+  // 2. Señal explícita de cuenta origen en el comprobante
+  const originLineMatch = text.match(
+    /(?:cuenta\s*(?:de\s*)?origen|desde\s+(?:tu\s+)?cuenta|enviado\s*desde|pagado\s*con|banco\s*origen)\s*[:\-]?\s*([^\n]{2,80})/i
+  );
+  if (originLineMatch && originLineMatch[1]) {
+    const key = resolveAccountKeyFromHint(originLineMatch[1]);
+    if (key) return key;
+  }
+
+  // 3. Señal inequívoca de voucher Yape saliente ("¡Yapeaste!", "Código de seguridad")
+  if (isOutgoingYapeReceipt) {
+    return SUPPORTED_ACCOUNTS.YAPE;
   }
 
   // 4. Prioridad al encabezado/logo (primeras 5 líneas no vacías), ignorando líneas de destino y sus valores

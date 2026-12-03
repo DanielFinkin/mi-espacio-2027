@@ -438,4 +438,52 @@ Pagaste USD 15.00 en Amazon`
     assert.equal(lemonSelfTransfer.amount_cents, 4500);
     assert.equal(lemonSelfTransfer.operation_code, '2026120223180000112233445566');
   });
+
+  it('10. prioridad absoluta de Lemon Cash sobre Destino: Yape en transferencia propia PEN 1.00 (Yape arriba y LEMON al pie)', () => {
+    // Caso real donde "Yape" aparece arriba y "LEMON" aparece al final (con "Constancia de envío" / "Enviado por" / "Persona destinataria")
+    const lemonToYape1Pen = parseOcrSharePayload({
+      source: 'ocr_share',
+      text: [
+        'PEN 1.00',
+        'Destino: Yape',
+        'Enviado por: Daniel Elías Diaz',
+        'Persona destinataria',
+        'Daniel Elias Diaz Chunga',
+        'N° de operación',
+        '2026120223350011223344556677',
+        'Constancia de envío',
+        'LEMON'
+      ]
+    });
+
+    assert.equal(lemonToYape1Pen.ok, true);
+    assert.equal(lemonToYape1Pen.kind, OPERATION_KINDS.TRANSFER);
+    assert.equal(lemonToYape1Pen.source_account_key, SUPPORTED_ACCOUNTS.LEMON_CASH, 'Origen SIEMPRE debe ser Lemon Cash');
+    assert.equal(lemonToYape1Pen.destination_account_key, SUPPORTED_ACCOUNTS.YAPE, 'Destino SIEMPRE debe ser Yape');
+    assert.equal(lemonToYape1Pen.amount_cents, 100);
+    assert.equal(lemonToYape1Pen.description, 'Transferencia Lemon Cash → Yape (OCR)');
+
+    // Variante donde incluso hay texto con "desde" antes de Yape y el logo "LEMON PERU" está al pie
+    const lemonLogoBottom = parseOcrSharePayload({
+      source: 'ocr_share',
+      text: [
+        'Envío realizado desde tu billetera a Yape',
+        'PEN 1.00',
+        'Destino',
+        'Yape',
+        'Enviado por',
+        'Daniel Elías Diaz',
+        'Persona destinataria',
+        'Nombre',
+        'Daniel Elias Diaz Chunga',
+        'LEMON PERU'
+      ]
+    });
+
+    assert.equal(lemonLogoBottom.ok, true);
+    assert.equal(lemonLogoBottom.kind, OPERATION_KINDS.TRANSFER);
+    assert.equal(lemonLogoBottom.source_account_key, SUPPORTED_ACCOUNTS.LEMON_CASH);
+    assert.equal(lemonLogoBottom.destination_account_key, SUPPORTED_ACCOUNTS.YAPE);
+    assert.equal(lemonLogoBottom.amount_cents, 100);
+  });
 });
