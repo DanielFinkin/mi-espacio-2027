@@ -1,21 +1,24 @@
 /**
- * Mi Espacio 2027 - Supabase Edge Function: expense-webhook (v2)
- * Automatización completa desde MacroDroid (Android):
- *  1. Yape recibido de Daniel Elías Díaz -> Transferencia liquidada Lemon Cash -> Yape.
- *  2. Yape recibido de terceros -> Ingreso liquidado en Yape.
- *  3. Yape saliente -> Gasto liquidado en Yape.
- *  4. Lemon Cash (app o correo Gmail com.google.android.gm) -> Gasto liquidado en Lemon Cash
- *     (o Transferencia Lemon Cash -> Yape deduplicada si el destinatario es Daniel Elías Díaz).
+ * Mi Espacio 2027 - Supabase Edge Function: expense-webhook (Modo Exclusivo OCR Share)
+ * Recibe únicamente capturas de pantalla procesadas por OCR en MacroDroid ("source": "ocr_share").
+ * Desactiva las notificaciones pasivas de Yape/Gmail para evitar duplicar pagos fijos manuales.
+ *
+ * Regla 1 (Transferencias propias):
+ *   Comprobante de Lemon Cash, BBVA, Interbank o Yape hacia Daniel Elías Díaz ->
+ *   Transferencia liquidada (descuenta cuenta origen, suma cuenta destino — Yape por defecto).
+ * Regla 2 (Comidas y gastos diarios):
+ *   Destinatario comercio/tercero ->
+ *   Gasto liquidado descontado de la cuenta emisora (Yape, Lemon Cash, BBVA o Interbank),
+ *   asignando por defecto "Alimentación y Supermercado" (o categoría del comercio) con antiduplicado.
  */
 
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.49.4";
 import {
-  APP_ACCOUNT_CONFIG,
+  ACCOUNT_CONFIG,
   OPERATION_KINDS,
-  matchExpenseCategory,
-  matchIncomeCategory,
-  parseNotificationPayload
+  matchExpenseCategoryOcr,
+  parseOcrSharePayload
 } from "./parser.js";
 
 const DEFAULT_USER_ID = "d60dbd7f-15ea-4f7d-92c7-607bbab53bf5";
@@ -57,11 +60,13 @@ function getLimaDateString(date = new Date()): string {
   }).format(date);
 }
 
-async function computeDedupHash(dedupKey: string): Promise<string> {
-  // Ventana de 2 minutos para evitar duplicados entre re-disparos o entre Gmail y Yape/Lemon
-  const bucket2Min = Math.floor(Date.now() / 120000);
-  const normalized = `${dedupKey}|${bucket2Min}`;
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(normalized));
+async function computeDedupHash(dedupKey: string, hasOpCode: boolean): Promise<string> {
+  // Si el comprobante tiene número de operación único, el hash es permanente (nunca duplica esa captura).
+  // Si no tiene número de operación, aplica ventana antiduplicado de 5 minutos.
+  const input = hasOpCode
+    ? dedupKey
+    : `${dedupKey}|${Math.floor(Date.now() / 300000)}`;
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
   return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
@@ -69,10 +74,10 @@ async function resolveOrCreateAccount(
   supabase: ReturnType<typeof createClient>,
   userId: string,
   userAccounts: Record<string, unknown>[],
-  appKey: string,
+  accountKey: string,
   nowIso: string
 ) {
-  const cfg = APP_ACCOUNT_CONFIG[appKey];
+  const cfg = ACCOUNT_CONFIG[accountKey];
   const existing = userAccounts.find((a) => cfg.matchPattern.test(String(a.name || "")));
   if (existing) return existing;
 
@@ -80,7 +85,7 @@ async function resolveOrCreateAccount(
     id: crypto.randomUUID(),
     user_id: userId,
     name: cfg.defaultName,
-    type: "digital_wallet",
+    type: cfg.accountType,
     currency: "PEN",
     initial_balance_cents: 0,
     current_balance_cents: 0,
@@ -141,9 +146,9 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({ ok: false, error: "El cuerpo de la petición debe ser JSON válido." }, 400);
   }
 
-  // 3. Parsear y clasificar la notificación (gasto, ingreso o transferencia)
+  // 3. Parsear exclusivamente capturas OCR ("source": "ocr_share")
   const ownerNamePattern = (Deno.env.get("OWNER_NAME_PATTERN") || "").trim() || null;
-  const parsed = parseNotificationPayload(payload, { ownerNamePattern });
+  const parsed = parseOcrSharePayload(payload, { ownerNamePattern });
 
   if (!parsed.ok) {
     if (parsed.ignored) {
@@ -154,10 +159,10 @@ Deno.serve(async (req: Request) => {
         message: parsed.message
       }, 200);
     }
-    return jsonResponse({ ok: false, error: parsed.error || "Notificación inválida." }, 400);
+    return jsonResponse({ ok: false, error: parsed.error || "Comprobante OCR inválido." }, 400);
   }
 
-  // 4. Conectar con Service Role del lado servidor
+  // 4. Conectar a Supabase con Service Role (lado servidor)
   const supabaseUrl = Deno.env.get("SUPABASE_URL");
   const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
   const targetUserId = (Deno.env.get("WEBHOOK_USER_ID") || DEFAULT_USER_ID).trim();
@@ -170,8 +175,8 @@ Deno.serve(async (req: Request) => {
     auth: { persistSession: false, autoRefreshToken: false }
   });
 
-  // 5. Deduplicación cruzada (2 min) entre re-disparos y entre Gmail + Yape/Lemon
-  const dedupHash = await computeDedupHash(parsed.dedup_key);
+  // 5. Protección antiduplicados (por código de operación o ventana de 5 minutos)
+  const dedupHash = await computeDedupHash(parsed.dedup_key, parsed.has_op_code);
   const { data: existingDups, error: dupErr } = await supabase
     .from("transactions")
     .select("id, type")
@@ -186,11 +191,11 @@ Deno.serve(async (req: Request) => {
       duplicated: true,
       transaction_id: existingDups[0].id,
       type: existingDups[0].type,
-      message: "Operación duplicada detectada en ventana de 2 minutos; no se duplicó el registro."
+      message: "Comprobante duplicado detectado; no se volvió a registrar."
     }, 200);
   }
 
-  // 6. Leer cuentas activas del usuario
+  // 6. Leer cuentas activas y resolver origen (y destino si es transferencia)
   const { data: accountsRows, error: accReadErr } = await supabase
     .from("accounts")
     .select("*")
@@ -213,16 +218,28 @@ Deno.serve(async (req: Request) => {
   let targetCategory: Record<string, unknown> | null = null;
 
   try {
-    sourceAccount = await resolveOrCreateAccount(supabase, targetUserId, userAccounts, parsed.source_app, nowIso);
-    if (parsed.kind === OPERATION_KINDS.TRANSFER && parsed.destination_app) {
-      destAccount = await resolveOrCreateAccount(supabase, targetUserId, userAccounts, parsed.destination_app, nowIso);
+    sourceAccount = await resolveOrCreateAccount(
+      supabase,
+      targetUserId,
+      userAccounts,
+      parsed.source_account_key,
+      nowIso
+    );
+    if (parsed.kind === OPERATION_KINDS.TRANSFER && parsed.destination_account_key) {
+      destAccount = await resolveOrCreateAccount(
+        supabase,
+        targetUserId,
+        userAccounts,
+        parsed.destination_account_key,
+        nowIso
+      );
     }
   } catch (err) {
     return jsonResponse({ ok: false, error: (err as Error).message }, 500);
   }
 
-  // 7. Resolver categoría (solo para expense e income; transfer SIEMPRE tiene category_id = null)
-  if (parsed.kind !== OPERATION_KINDS.TRANSFER) {
+  // 7. Resolver categoría para gastos (por defecto Alimentación y Supermercado; null para transferencias)
+  if (parsed.kind === OPERATION_KINDS.EXPENSE) {
     const { data: userCategories, error: catReadErr } = await supabase
       .from("categories")
       .select("*")
@@ -233,54 +250,30 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ ok: false, error: `Error leyendo categorías: ${catReadErr.message}` }, 500);
     }
 
-    if (parsed.kind === OPERATION_KINDS.EXPENSE) {
-      targetCategory = matchExpenseCategory(parsed.merchant, userCategories || []);
-      if (!targetCategory) {
-        const fallbackExp = {
-          id: crypto.randomUUID(),
-          user_id: targetUserId,
-          name: "Otros Gastos",
-          type: "expense",
-          parent_id: null,
-          icon: "📦",
-          color: "#64748B",
-          is_active: true,
-          is_system: true,
-          version: 1,
-          created_at: nowIso,
-          updated_at: nowIso,
-          deleted_at: null
-        };
-        const { error: catErr } = await supabase.from("categories").insert(fallbackExp);
-        if (catErr) return jsonResponse({ ok: false, error: `Error creando categoría de gasto: ${catErr.message}` }, 500);
-        targetCategory = fallbackExp;
-      }
-    } else if (parsed.kind === OPERATION_KINDS.INCOME) {
-      targetCategory = matchIncomeCategory(userCategories || []);
-      if (!targetCategory) {
-        const fallbackInc = {
-          id: crypto.randomUUID(),
-          user_id: targetUserId,
-          name: "Otros Ingresos",
-          type: "income",
-          parent_id: null,
-          icon: "💵",
-          color: "#10B981",
-          is_active: true,
-          is_system: true,
-          version: 1,
-          created_at: nowIso,
-          updated_at: nowIso,
-          deleted_at: null
-        };
-        const { error: catErr } = await supabase.from("categories").insert(fallbackInc);
-        if (catErr) return jsonResponse({ ok: false, error: `Error creando categoría de ingreso: ${catErr.message}` }, 500);
-        targetCategory = fallbackInc;
-      }
+    targetCategory = matchExpenseCategoryOcr(parsed.merchant, userCategories || [], parsed.category_hint);
+    if (!targetCategory) {
+      const fallbackFood = {
+        id: crypto.randomUUID(),
+        user_id: targetUserId,
+        name: "Alimentación y Supermercado",
+        type: "expense",
+        parent_id: null,
+        icon: "🍽️",
+        color: "#F59E0B",
+        is_active: true,
+        is_system: true,
+        version: 1,
+        created_at: nowIso,
+        updated_at: nowIso,
+        deleted_at: null
+      };
+      const { error: catErr } = await supabase.from("categories").insert(fallbackFood);
+      if (catErr) return jsonResponse({ ok: false, error: `Error creando categoría Alimentación: ${catErr.message}` }, 500);
+      targetCategory = fallbackFood;
     }
   }
 
-  // 8. Insertar movimiento liquidado (expense, income o transfer)
+  // 8. Insertar movimiento liquidado en public.transactions
   const txId = crypto.randomUUID();
   const newTx = {
     id: txId,
@@ -296,13 +289,12 @@ Deno.serve(async (req: Request) => {
     accounting_nature: "operating",
     is_budgetable: parsed.kind === OPERATION_KINDS.EXPENSE,
     metadata: {
-      source: "macrodroid_webhook",
-      channel: parsed.channel,
-      app: parsed.app,
+      source: "ocr_share",
+      origin_account_key: parsed.source_account_key,
+      destination_account_key: parsed.destination_account_key,
       merchant: parsed.merchant,
-      dedup_hash: dedupHash,
-      raw_title: typeof payload.title === "string" ? payload.title.slice(0, 120) : "",
-      raw_text: typeof payload.text === "string" ? payload.text.slice(0, 250) : ""
+      operation_code: parsed.operation_code,
+      dedup_hash: dedupHash
     },
     version: 1,
     created_at: nowIso,
@@ -315,14 +307,13 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({ ok: false, error: `Error insertando movimiento: ${txInsertErr.message}` }, 500);
   }
 
-  // 9. Actualizar saldos exactos en public.accounts (con rollback compensatorio si algo falla)
-  const sourceDelta = parsed.kind === OPERATION_KINDS.INCOME ? parsed.amount_cents : -parsed.amount_cents;
+  // 9. Actualizar saldos exactos en public.accounts (descuento en origen; abono en destino si es transferencia)
   const origSourceCurr = Number(sourceAccount.current_balance_cents || 0);
   const origSourceProj = Number(sourceAccount.projected_balance_cents || 0);
   const origSourceVer = Number(sourceAccount.version || 1);
 
-  const nextSourceCurr = origSourceCurr + sourceDelta;
-  const nextSourceProj = origSourceProj + sourceDelta;
+  const nextSourceCurr = origSourceCurr - parsed.amount_cents;
+  const nextSourceProj = origSourceProj - parsed.amount_cents;
 
   const { error: srcUpdErr } = await supabase
     .from("accounts")
@@ -361,7 +352,6 @@ Deno.serve(async (req: Request) => {
       .eq("id", String(destAccount.id));
 
     if (destUpdErr) {
-      // Revertir cuenta origen y borrar transacción
       await supabase
         .from("accounts")
         .update({
@@ -399,6 +389,7 @@ Deno.serve(async (req: Request) => {
     } : null,
     amount_cents: parsed.amount_cents,
     merchant: parsed.merchant,
+    operation_code: parsed.operation_code,
     operation_date: operationDate,
     description: parsed.description
   }, 201);
