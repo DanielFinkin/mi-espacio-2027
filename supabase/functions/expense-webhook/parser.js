@@ -466,8 +466,20 @@ export function parseOcrSharePayload(payload = {}, options = {}) {
     };
   }
 
+  const normalizeTextField = (v) => {
+    if (Array.isArray(v)) {
+      return v
+        .map((item) => (typeof item === 'string' ? item : (item == null ? '' : String(item))))
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .join('\n');
+    }
+    return typeof v === 'string' ? v.trim() : '';
+  };
+
   const ocrText = [payload.title, payload.text, payload.ocr_text, payload.big_text]
-    .filter((v) => typeof v === 'string' && v.trim().length > 0)
+    .map(normalizeTextField)
+    .filter((v) => v.length > 0)
     .join('\n')
     .trim();
 

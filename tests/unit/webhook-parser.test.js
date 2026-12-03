@@ -167,4 +167,27 @@ Pagaste USD 15.00 en Amazon`
     assert.equal(shot1.dedup_key, shot2.dedup_key);
     assert.equal(shot1.dedup_key, 'ocr_expense|op:55443322');
   });
+
+  it('5. acepta payload.text como array de strings (MacroDroid {lvjson=texto_ocr}) uniéndolo con \\n', () => {
+    const fromArrayExpense = parseOcrSharePayload({
+      source: 'ocr_share',
+      text: ['¡Yapeaste!', 'S/ 16.50', 'Chifa Dragón', '02 dic. 2026 - 8:30 p. m.', 'N° de operación: 99887766']
+    });
+    assert.equal(fromArrayExpense.ok, true);
+    assert.equal(fromArrayExpense.kind, OPERATION_KINDS.EXPENSE);
+    assert.equal(fromArrayExpense.source_account_key, SUPPORTED_ACCOUNTS.YAPE);
+    assert.equal(fromArrayExpense.amount_cents, 1650);
+    assert.equal(fromArrayExpense.merchant, 'Chifa Dragón');
+    assert.equal(fromArrayExpense.operation_code, '99887766');
+
+    const fromArrayTransfer = parseOcrSharePayload({
+      source: 'ocr_share',
+      text: ['Lemon Cash', 'Transferencia exitosa', 'S/ 90.00', 'Destinatario: Daniel Elías Diaz']
+    });
+    assert.equal(fromArrayTransfer.ok, true);
+    assert.equal(fromArrayTransfer.kind, OPERATION_KINDS.TRANSFER);
+    assert.equal(fromArrayTransfer.source_account_key, SUPPORTED_ACCOUNTS.LEMON_CASH);
+    assert.equal(fromArrayTransfer.destination_account_key, SUPPORTED_ACCOUNTS.YAPE);
+    assert.equal(fromArrayTransfer.amount_cents, 9000);
+  });
 });
