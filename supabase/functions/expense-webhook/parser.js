@@ -1,17 +1,16 @@
 /**
  * Mi Espacio 2027 - Parser OCR de Comprobantes Compartidos desde MacroDroid ("source": "ocr_share")
  *
- * Modo exclusivo OCR (notificaciones automáticas de Yape/Gmail desactivadas para evitar
- * duplicar pagos fijos manuales):
- *  1. Transferencias entre mis cuentas (transfer):
- *     Si el comprobante de Lemon Cash, BBVA, Interbank o Yape muestra el nombre del titular
- *     (Daniel Elías Díaz / Daniel Díaz) como destinatario/receptor, identifica la cuenta de
- *     origen y destino (por defecto Yape) y genera una Transferencia Liquidada.
- *  2. Comidas y gastos diarios (expense):
- *     Si el destinatario es cualquier comercio o tercero (y NO aparece el titular como receptor),
- *     descuenta el importe en Soles (S/) como Gasto Liquidado desde la cuenta emisora
- *     (Yape, Lemon Cash, BBVA o Interbank), asignando por defecto "Alimentación y Supermercado"
- *     (o la categoría específica si el comercio pertenece a Transporte, Salud, Servicios, etc.).
+ * Modo exclusivo OCR (notificaciones automáticas de Yape/Gmail desactivadas):
+ *  1. Cuenta Origen: detectada por encabezado/logo del comprobante (Interbank, ¡Yapeaste!/Yape, BBVA, Lemon).
+ *  2. Transferencias entre cuentas propias (destinatario = Daniel Elías Díaz Chunga / variantes):
+ *     • Número terminado en 892 (ej. *** *** 892 + Plin o Interbank) -> destino Interbank
+ *     • Número terminado en 707 + Yape (ej. ... ... 707 - Yape)      -> destino Yape
+ *     • Número terminado en 707 + Lemon                              -> destino Lemon Cash
+ *     • Número terminado en 707 + Plin o BBVA (sin Yape ni Lemon)    -> destino BBVA SUELDO
+ *  3. Comidas y gastos diarios (expense):
+ *     Destinatario comercio/tercero -> Gasto Liquidado desde cuenta emisora con categoría
+ *     Alimentación y Supermercado por defecto (o categoría del comercio) y antiduplicado.
  */
 
 export const SUPPORTED_ACCOUNTS = {
@@ -61,9 +60,17 @@ export const ACCOUNT_CONFIG = {
   }
 };
 
-// Coincidencia flexible sin tildes para Daniel Elías Díaz (y variantes comunes de OCR)
+// Variantes del nombre del propietario sin tildes:
+// Daniel Elías Díaz Chunga, Daniel Elias Diaz Chunga, Daniel E Diaz C, Daniel Diaz, etc.
 const DEFAULT_OWNER_NAME_REGEX =
-  /\b(?:daniel\s+(?:elias\s+)?diaz(?:\s+chunga)?|diaz\s+(?:chunga\s+)?daniel(?:\s+elias)?|d\.\s*elias\s*diaz)\b/i;
+  /\b(?:daniel\s+(?:elias\s+|e\.?\s+)?diaz(?:\s+(?:chunga|c\.?))?|diaz\s+(?:chunga\s+)?daniel(?:\s+(?:elias|e\.?))?|d\.?\s*elias\s*diaz)\b/i;
+
+// Patrones de números celulares enmascarados o completos terminados en 892 y 707
+const PHONE_892_REGEX =
+  /(?:[*•·xX.\-_]{2,}[\s*•·xX.\-_]*892|9\d{2}[\s\-]*\d{3}[\s\-]*892|(?:celular|tel[eé]fono|n[uú]mero|n[°º]?\s*de\s*celular)\s*[:\-]?\s*[^\n]{0,18}892)(?!\d)/i;
+
+const PHONE_707_REGEX =
+  /(?:[*•·xX.\-_]{2,}[\s*•·xX.\-_]*707|9\d{2}[\s\-]*\d{3}[\s\-]*707|(?:celular|tel[eé]fono|n[uú]mero|n[°º]?\s*de\s*celular)\s*[:\-]?\s*[^\n]{0,18}707)(?!\d)/i;
 
 const NON_PEN_CURRENCY_REGEX = /\b(US\$|USD|ARS|EUR|BTC|ETH|USDT|USDC)\b|(?<![S\/a-zA-Z])\$(?!\/)/i;
 
@@ -89,6 +96,7 @@ export function isOwnerName(text, customOwnerPattern = null) {
 
 /**
  * Convierte una cadena numérica monetaria a céntimos enteros exactos sin coma flotante.
+ * Soporta enteros ("1", "12", "1,000") y decimales con punto o coma ("1.00", "11.50", "34,50", "1.250,50").
  */
 export function parseAmountStringToCents(rawNumber) {
   if (rawNumber === null || rawNumber === undefined) return null;
@@ -131,14 +139,15 @@ export function parseAmountStringToCents(rawNumber) {
 }
 
 /**
- * Extrae el monto en céntimos PEN desde el texto OCR (tolera espacios o saltos de línea tras S/).
+ * Extrae el monto en céntimos PEN desde el texto OCR.
+ * Acepta enteros (S/ 1, S/ 12, S/ 1,000) y decimales con punto o coma (S/ 1.00, S/ 11.50, S/ 34,50).
  */
 export function extractPenAmountCents(fullText) {
   if (!fullText || typeof fullText !== 'string') return { amountCents: null, nonPen: false };
 
   const penPatterns = [
-    /(?:S\s*\/\.?|PEN)\s*([0-9]{1,3}(?:[.,][0-9]{3})*(?:[.,][0-9]{1,2})|[0-9]+(?:[.,][0-9]{1,2})?)/i,
-    /([0-9]{1,3}(?:[.,][0-9]{3})*(?:[.,][0-9]{1,2})|[0-9]+(?:[.,][0-9]{1,2})?)\s*(?:soles|PEN)\b/i
+    /(?:S\s*\/\.?|PEN)\s*([0-9]{1,3}(?:[.,][0-9]{3})+(?:[.,][0-9]{1,2})?|[0-9]+(?:[.,][0-9]{1,2})?)/i,
+    /([0-9]{1,3}(?:[.,][0-9]{3})+(?:[.,][0-9]{1,2})?|[0-9]+(?:[.,][0-9]{1,2})?)\s*(?:soles|PEN)\b/i
   ];
 
   for (const regex of penPatterns) {
@@ -171,9 +180,6 @@ export function extractOperationCode(text) {
   return null;
 }
 
-/**
- * Normaliza un texto de cuenta explícito (ej. "BBVA SUELDO", "Lemon Cash", "Interbank", "Yape").
- */
 export function resolveAccountKeyFromHint(hint) {
   if (!hint || typeof hint !== 'string') return null;
   const low = normalizeForMatch(hint).toLowerCase();
@@ -185,16 +191,17 @@ export function resolveAccountKeyFromHint(hint) {
 }
 
 /**
- * Detecta la cuenta/banco de ORIGEN de la captura OCR.
+ * Regla 1: Detecta la Cuenta Origen priorizando el encabezado/logo del comprobante
+ * (Interbank, ¡Yapeaste!/Yape, BBVA o Lemon).
  */
 export function detectOriginAccount(rawText, explicitOrigin = null) {
   const fromHint = resolveAccountKeyFromHint(explicitOrigin);
   if (fromHint) return fromHint;
 
   const text = String(rawText || '');
-  const norm = normalizeForMatch(text).toLowerCase();
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
 
-  // 1. Señales inequívocas de cuenta origen explícita en el comprobante
+  // 1. Señal explícita de cuenta origen en el comprobante
   const originLineMatch = text.match(
     /(?:cuenta\s*(?:de\s*)?origen|desde\s*(?:tu\s*cuenta|cuenta)?|enviado\s*desde|pagado\s*con|banco\s*origen)\s*[:\-]?\s*([^\n]{2,80})/i
   );
@@ -203,95 +210,172 @@ export function detectOriginAccount(rawText, explicitOrigin = null) {
     if (key) return key;
   }
 
-  // 2. Señales fuertes de pantalla propia de cada app bancaria/billetera
-  // Yape saliente ("¡Yapeaste!", "Te yapeamos", "Código de seguridad" propio de voucher Yape)
+  // 2. Señal inequívoca de voucher Yape saliente ("¡Yapeaste!", "Código de seguridad")
   if (/(?:¡?\s*yapeaste!?|c[oó]digo\s+de\s+seguridad|comprobante\s+yape)/i.test(text)) {
     return SUPPORTED_ACCOUNTS.YAPE;
   }
 
-  // BBVA Perú ("BBVA", "Cuenta Sueldo", "BBVA Móvil")
-  if (/\bbbva\b|\bcuenta\s+sueldo\b/i.test(norm) && !/(?:destino|banco\s+destino|entidad\s+destino)\s*[:\-]?\s*[^\n]*bbva/i.test(norm)) {
-    return SUPPORTED_ACCOUNTS.BBVA;
+  // 3. Prioridad estricta al encabezado/logo (primeras 5 líneas no vacías), ignorando líneas de destino/celular
+  const headerCandidates = lines
+    .slice(0, 5)
+    .filter((l) => !/(?:destino|banco\s*destino|entidad\s*destino|billetera)/i.test(l) && !PHONE_892_REGEX.test(l) && !PHONE_707_REGEX.test(l));
+
+  for (const line of headerCandidates) {
+    const normLine = normalizeForMatch(line).toLowerCase();
+    if (/\binterbank\b|\bcuenta\s+simple\b/i.test(normLine)) return SUPPORTED_ACCOUNTS.INTERBANK;
+    if (/\bbbva\b|\bcuenta\s+sueldo\b|\blukita\b/i.test(normLine)) return SUPPORTED_ACCOUNTS.BBVA;
+    if (/\blemon(?:\s*cash|\s*card)?\b/i.test(normLine)) return SUPPORTED_ACCOUNTS.LEMON_CASH;
+    if (/\byape\b/i.test(normLine)) return SUPPORTED_ACCOUNTS.YAPE;
   }
 
-  // Interbank ("Interbank", "Cuenta Simple", "Constancia de transferencia")
-  if (/\binterbank\b|\bcuenta\s+simple\b/i.test(norm) && !/(?:destino|banco\s+destino|entidad\s+destino)\s*[:\-]?\s*[^\n]*interbank/i.test(norm)) {
-    return SUPPORTED_ACCOUNTS.INTERBANK;
-  }
+  // 4. Escaneo del cuerpo excluyendo líneas etiquetadas como destino o teléfonos de destino
+  const nonDestLines = lines.filter(
+    (l) => !/(?:destino|banco\s*destino|entidad\s*destino|billetera\s*destino|hacia)/i.test(l) &&
+           !PHONE_892_REGEX.test(l) &&
+           !PHONE_707_REGEX.test(l)
+  );
+  const nonDestText = normalizeForMatch(nonDestLines.join(' ')).toLowerCase();
 
-  // Lemon Cash ("Lemon", "Lemon Cash", "Lemon Card", "$tag")
-  if (/\blemon(?:\s*cash|\s*card)?\b/i.test(norm) && !/(?:destino|banco\s+destino|entidad\s+destino)\s*[:\-]?\s*[^\n]*lemon/i.test(norm)) {
-    return SUPPORTED_ACCOUNTS.LEMON_CASH;
-  }
+  if (/\binterbank\b|\bcuenta\s+simple\b/i.test(nonDestText)) return SUPPORTED_ACCOUNTS.INTERBANK;
+  if (/\bbbva\b|\bcuenta\s+sueldo\b/i.test(nonDestText)) return SUPPORTED_ACCOUNTS.BBVA;
+  if (/\blemon(?:\s*cash|\s*card)?\b/i.test(nonDestText)) return SUPPORTED_ACCOUNTS.LEMON_CASH;
+  if (/\byape\b/i.test(nonDestText)) return SUPPORTED_ACCOUNTS.YAPE;
 
-  // Yape recibido propio ("Daniel Elías Diaz te envió un pago") -> el origen habitual de recarga es Lemon Cash
+  // Yape recibido propio ("Daniel Elías Diaz te envió un pago") -> origen Lemon Cash por defecto
   if (/\bte\s+envi[oó]\s+un\s+pago\b/i.test(text) && isOwnerName(text)) {
     return SUPPORTED_ACCOUNTS.LEMON_CASH;
   }
-
-  // Fallback por mención en la cabecera (primeras 3 líneas de la captura)
-  const headerLines = text.split(/\r?\n/).slice(0, 4).join(' ');
-  const headerKey = resolveAccountKeyFromHint(headerLines);
-  if (headerKey) return headerKey;
-
-  // Fallback general en todo el texto
-  if (/\blemon\b/i.test(norm)) return SUPPORTED_ACCOUNTS.LEMON_CASH;
-  if (/\bbbva\b/i.test(norm)) return SUPPORTED_ACCOUNTS.BBVA;
-  if (/\binterbank\b/i.test(norm)) return SUPPORTED_ACCOUNTS.INTERBANK;
-  if (/\byape\b/i.test(norm)) return SUPPORTED_ACCOUNTS.YAPE;
 
   return null;
 }
 
 /**
- * Detecta la cuenta DESTINO para una transferencia propia.
- * Por defecto asume Yape salvo que el comprobante indique explícitamente otro banco destino.
+ * Extrae el contexto de destino del comprobante (líneas alrededor de los teléfonos 892/707
+ * y líneas etiquetadas como Destino/Banco destino/Billetera, excluyendo el encabezado origen).
+ */
+function extractDestinationContext(rawText) {
+  const lines = String(rawText || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const selectedIndices = new Set();
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (PHONE_892_REGEX.test(line) || PHONE_707_REGEX.test(line)) {
+      selectedIndices.add(i);
+      if (i > 0) selectedIndices.add(i - 1);
+      if (i + 1 < lines.length) selectedIndices.add(i + 1);
+      if (i + 2 < lines.length) selectedIndices.add(i + 2);
+    }
+
+    if (/(?:cuenta\s*(?:de\s*)?destino|banco\s*destino|entidad\s*destino|billetera\s*destino|destino|hacia|enviado\s+a|para|beneficiario|destinatario|plin)/i.test(line)) {
+      selectedIndices.add(i);
+      if (i + 1 < lines.length) selectedIndices.add(i + 1);
+    }
+  }
+
+  // Excluir líneas inequívocas del logo/encabezado de origen (ej. "¡Yapeaste!" o "Cuenta origen: ...")
+  const contextLines = Array.from(selectedIndices)
+    .sort((a, b) => a - b)
+    .map((idx) => ({ idx, line: lines[idx] }))
+    .filter(({ idx, line }) => {
+      if (/(?:¡?\s*yapeaste!?|cuenta\s*(?:de\s*)?origen|banco\s*origen|desde\s*tu\s*cuenta)/i.test(line)) {
+        return false;
+      }
+      // Evitar que la línea 0 (logo puro del banco origen, ej. "BBVA" o "Interbank" o "Lemon Cash") contamine el destino
+      if (idx === 0 && /^(?:interbank|bbva|lemon(?:\s*cash)?|yape!?)$/i.test(normalizeForMatch(line))) {
+        return false;
+      }
+      return true;
+    })
+    .map(({ line }) => line);
+
+  return contextLines.join('\n');
+}
+
+/**
+ * Regla 2: Detecta la Cuenta Destino para transferencias propias aplicando el mapa exacto de celulares:
+ *  • Terminado en 892 (ej. *** *** 892 + Plin o Interbank) -> Interbank
+ *  • Terminado en 707 + Yape                               -> Yape
+ *  • Terminado en 707 + Lemon                              -> Lemon Cash
+ *  • Terminado en 707 + Plin o BBVA (sin Yape ni Lemon)    -> BBVA SUELDO
  */
 export function detectDestinationAccount(rawText, originKey, explicitDestination = null) {
   const fromHint = resolveAccountKeyFromHint(explicitDestination);
   if (fromHint && fromHint !== originKey) return fromHint;
 
   const text = String(rawText || '');
+  const destContext = extractDestinationContext(text);
+  const destNorm = normalizeForMatch(destContext).toLowerCase();
+  const fullNorm = normalizeForMatch(text).toLowerCase();
 
-  // Buscar líneas etiquetadas como Destino / Banco destino / Entidad destino / Cuenta destino / Hacia
-  const destPatterns = [
-    /(?:cuenta\s*(?:de\s*)?destino|banco\s*destino|entidad\s*destino|billetera\s*destino|destino|hacia)\s*[:\-]?\s*([^\n]{2,80})/gi
-  ];
+  const has892 = PHONE_892_REGEX.test(text);
+  const has707 = PHONE_707_REGEX.test(text);
 
-  for (const rx of destPatterns) {
-    let m;
-    while ((m = rx.exec(text)) !== null) {
-      const candidate = resolveAccountKeyFromHint(m[1]);
-      if (candidate && candidate !== originKey) {
-        return candidate;
-      }
+  // 1. Regla exacta de número terminado en 892 -> Interbank
+  if (has892 && originKey !== SUPPORTED_ACCOUNTS.INTERBANK) {
+    return SUPPORTED_ACCOUNTS.INTERBANK;
+  }
+
+  // 2. Regla exacta de número terminado en 707
+  if (has707) {
+    const mentionsLemonInDest = /\blemon\b/i.test(destNorm);
+    const mentionsYapeInDest = /\byape\b/i.test(destNorm);
+    const mentionsPlinOrBbvaInDest = /\b(?:plin|bbva)\b/i.test(destNorm);
+
+    // 707 + Lemon -> Lemon Cash
+    if (mentionsLemonInDest && originKey !== SUPPORTED_ACCOUNTS.LEMON_CASH) {
+      return SUPPORTED_ACCOUNTS.LEMON_CASH;
+    }
+
+    // 707 + Yape -> Yape
+    if (mentionsYapeInDest && originKey !== SUPPORTED_ACCOUNTS.YAPE) {
+      return SUPPORTED_ACCOUNTS.YAPE;
+    }
+
+    // 707 + Plin o BBVA (sin mencionar Yape ni Lemon en destino) -> BBVA SUELDO
+    if (mentionsPlinOrBbvaInDest && !mentionsYapeInDest && !mentionsLemonInDest && originKey !== SUPPORTED_ACCOUNTS.BBVA) {
+      return SUPPORTED_ACCOUNTS.BBVA;
+    }
+
+    // Fallback si 707 apareció con Plin en el cuerpo general sin Yape ni Lemon en destino
+    if (/\bplin\b/i.test(fullNorm) && !mentionsYapeInDest && !mentionsLemonInDest && originKey !== SUPPORTED_ACCOUNTS.BBVA) {
+      return SUPPORTED_ACCOUNTS.BBVA;
     }
   }
 
-  // Si el origen NO es Yape, asumir Yape por defecto (regla 1 del usuario)
+  // 3. Si no apareció 892 ni 707, buscar banco explícito en etiquetas de destino
+  const destLabelRegex = /(?:cuenta\s*(?:de\s*)?destino|banco\s*destino|entidad\s*destino|billetera\s*destino|destino|hacia)\s*[:\-]?\s*([^\n]{2,80})/gi;
+  let m;
+  while ((m = destLabelRegex.exec(text)) !== null) {
+    const candidate = resolveAccountKeyFromHint(m[1]);
+    if (candidate && candidate !== originKey) {
+      return candidate;
+    }
+  }
+
+  // 4. Si el origen NO es Yape, asumir Yape por defecto
   if (originKey !== SUPPORTED_ACCOUNTS.YAPE) {
     return SUPPORTED_ACCOUNTS.YAPE;
   }
 
-  // Si el origen SÍ es Yape, buscar qué otro banco propio aparece en el texto
-  const norm = normalizeForMatch(text).toLowerCase();
-  if (norm.includes('bbva')) return SUPPORTED_ACCOUNTS.BBVA;
-  if (norm.includes('interbank')) return SUPPORTED_ACCOUNTS.INTERBANK;
-  if (norm.includes('lemon')) return SUPPORTED_ACCOUNTS.LEMON_CASH;
+  // 5. Si el origen SÍ es Yape, buscar qué otro banco aparece en contexto destino
+  if (/\binterbank\b/i.test(destNorm)) return SUPPORTED_ACCOUNTS.INTERBANK;
+  if (/\bbbva\b|\bplin\b/i.test(destNorm)) return SUPPORTED_ACCOUNTS.BBVA;
+  if (/\blemon\b/i.test(destNorm)) return SUPPORTED_ACCOUNTS.LEMON_CASH;
 
   return null;
 }
 
 /**
  * Extrae el destinatario / comercio del texto OCR de un comprobante.
- * Prioriza etiquetas explícitas de receptor ("Para", "Destino", "Enviado a", "Beneficiario", "Comercio"),
- * o la línea inmediatamente posterior al monto en comprobantes tipo Yape.
  */
 export function extractRecipientFromOcr(rawText) {
   const text = String(rawText || '').trim();
   if (!text) return { recipient: '', recipientSection: '' };
 
-  // 1. Etiquetas explícitas en misma línea o línea siguiente
   const labeledPatterns = [
     /(?:enviado\s+a|enviaste\s+a|transferido\s+a|pagaste\s+a|pagaste\s+en|comercio|establecimiento|beneficiario|destinatario|titular\s+destino|para|a\s+favor\s+de)\s*[:\-]?\s*\n?\s*([^\n]{2,100})/i,
     /(?:destino)\s*[:\-]?\s*\n\s*([^\n]{2,100})/i,
@@ -308,11 +392,6 @@ export function extractRecipientFromOcr(rawText) {
     }
   }
 
-  // 2. Formato voucher Yape típico:
-  //    ¡Yapeaste!
-  //    S/ 18.50
-  //    Pollería El Dorado
-  //    02 dic. 2026 - 1:30 p. m.
   const lines = text
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -344,17 +423,13 @@ function isBoilerplateLine(line) {
   if (norm.length < 2) return true;
   if (/^\d{1,2}\s+(?:ene|feb|mar|abr|may|jun|jul|ago|sep|set|oct|nov|dic)/i.test(norm)) return true;
   if (/^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}/.test(norm)) return true;
+  if (PHONE_892_REGEX.test(line) || PHONE_707_REGEX.test(line)) return true;
   if (/^(?:s\/|pen|usd|\d+[.,]\d+|\*+\d+|cci|cuenta\s+origen|n[°º]?\s*de\s*operaci|codigo\s+de\s+seguridad|compartir|volver|ir\s+al\s+inicio|operacion\s+exitosa|pago\s+exitoso|transferencia\s+exitosa|enviado|gratis|sin\s+comision|yape|plin|lemon|lemon\s+cash|bbva|interbank)$/i.test(norm)) {
     return true;
   }
   return false;
 }
 
-/**
- * Clasifica la categoría de gasto para consumos OCR.
- * Si el comercio coincide con una categoría específica (Transporte, Salud, Servicios, etc.),
- * asigna esa categoría; de lo contrario asigna POR DEFECTO "Alimentación y Supermercado".
- */
 export function matchExpenseCategoryOcr(merchant, categories = [], explicitCategoryHint = null) {
   const activeExpenses = categories.filter(
     (c) => c.type === 'expense' && c.is_active !== false && !c.deleted_at
@@ -403,7 +478,6 @@ export function matchExpenseCategoryOcr(merchant, categories = [], explicitCateg
     }
   }
 
-  // Categoría por defecto solicitada: Alimentación y Supermercado
   return (
     activeExpenses.find((c) => /alimentaci|comida|supermercado/i.test(normalizeForMatch(c.name))) ||
     activeExpenses.find((c) => /otros\s*gastos/i.test(normalizeForMatch(c.name))) ||
@@ -411,17 +485,12 @@ export function matchExpenseCategoryOcr(merchant, categories = [], explicitCateg
   );
 }
 
-/**
- * Verifica si el nombre del propietario aparece como DESTINATARIO/RECEPTOR en el comprobante OCR
- * (evitando falsos positivos si solo aparece en la sección de "Origen").
- */
 function isOwnerRecipientInOcr(rawText, recipient, ownerNamePattern = null) {
   if (recipient && isOwnerName(recipient, ownerNamePattern)) {
     return true;
   }
 
   const text = String(rawText || '');
-  // Buscar en líneas explícitas de destino / beneficiario / titular / te envió
   const recipientContextPatterns = [
     /(?:destino|beneficiario|destinatario|para|enviado\s+a|titular|a\s+favor\s+de|transferido\s+a)\s*[:\-]?\s*\n?\s*([^\n]{2,120})/gi,
     /([^\n]{2,120})\s+te\s+envi[oó]\s+un\s+pago/gi
@@ -434,10 +503,13 @@ function isOwnerRecipientInOcr(rawText, recipient, ownerNamePattern = null) {
     }
   }
 
-  // Si no se detectó un comercio/tercero distinto y el nombre del dueño aparece en el comprobante
-  // sin estar precedido inmediatamente por "origen" / "desde"
+  // Si aparece el nombre del titular junto con uno de sus números afiliados (892 o 707) -> transferencia propia
+  if ((PHONE_892_REGEX.test(text) || PHONE_707_REGEX.test(text)) && isOwnerName(text, ownerNamePattern)) {
+    return true;
+  }
+
   if (!recipient && isOwnerName(text, ownerNamePattern)) {
-    const onlyInOrigin = /(?:origen|desde)\s*[:\-]?\s*[^\n]*(?:daniel\s+(?:elias\s+)?diaz)/i.test(
+    const onlyInOrigin = /(?:origen|desde)\s*[:\-]?\s*[^\n]*(?:daniel\s+(?:elias\s+|e\.?\s+)?diaz)/i.test(
       normalizeForMatch(text)
     );
     if (!onlyInOrigin) return true;
@@ -446,16 +518,11 @@ function isOwnerRecipientInOcr(rawText, recipient, ownerNamePattern = null) {
   return false;
 }
 
-/**
- * Parsea un payload JSON enviado desde MacroDroid.
- * Acepta ÚNICAMENTE payloads con `source === "ocr_share"`.
- */
 export function parseOcrSharePayload(payload = {}, options = {}) {
   if (!payload || typeof payload !== 'object') {
     return { ok: false, ignored: false, error: 'Payload JSON inválido.' };
   }
 
-  // Bloquear notificaciones pasivas (Yape/Gmail/Lemon) — modo exclusivo ocr_share
   const source = typeof payload.source === 'string' ? payload.source.trim().toLowerCase() : '';
   if (source !== 'ocr_share') {
     return {
@@ -491,7 +558,6 @@ export function parseOcrSharePayload(payload = {}, options = {}) {
     };
   }
 
-  // 1. Extraer importe exacto en Soles (PEN)
   const hasExplicitAmount = payload.amount !== undefined && payload.amount !== null && String(payload.amount).trim() !== '';
   let amountCents = null;
   let nonPen = false;
@@ -522,7 +588,6 @@ export function parseOcrSharePayload(payload = {}, options = {}) {
     };
   }
 
-  // 2. Identificar cuenta de origen (Lemon Cash, BBVA SUELDO, Interbank o Yape)
   const originKey = detectOriginAccount(ocrText, payload.origin_account || payload.account || payload.app);
   if (!originKey) {
     return {
@@ -533,14 +598,12 @@ export function parseOcrSharePayload(payload = {}, options = {}) {
     };
   }
 
-  // 3. Extraer destinatario/comercio y código de operación
   const { recipient: extractedRecipient } = extractRecipientFromOcr(ocrText);
   const merchant = (typeof payload.merchant === 'string' && payload.merchant.trim())
     ? payload.merchant.trim().substring(0, 120)
     : extractedRecipient;
   const opCode = extractOperationCode(ocrText);
 
-  // 4. Evaluar Regla 1 (Transferencia entre cuentas propias) vs Regla 2 (Gasto diario)
   const isSelfTransfer = isOwnerRecipientInOcr(ocrText, merchant, options.ownerNamePattern);
 
   if (isSelfTransfer) {
@@ -567,7 +630,7 @@ export function parseOcrSharePayload(payload = {}, options = {}) {
       source_account_key: originKey,
       destination_account_key: destKey,
       amount_cents: amountCents,
-      merchant: merchant || 'Daniel Elías Díaz',
+      merchant: merchant || 'Daniel Elías Díaz Chunga',
       operation_code: opCode,
       category_hint: null,
       description: `Transferencia ${originLabel} → ${destLabel} (OCR)`,
@@ -576,7 +639,6 @@ export function parseOcrSharePayload(payload = {}, options = {}) {
     };
   }
 
-  // Regla 2: Comidas y gastos diarios (expense)
   const finalMerchant = merchant || 'Consumo diario';
   const originLabel = ACCOUNT_CONFIG[originKey].label;
   const dedupKey = opCode

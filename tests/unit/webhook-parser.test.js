@@ -190,4 +190,72 @@ Pagaste USD 15.00 en Amazon`
     assert.equal(fromArrayTransfer.destination_account_key, SUPPORTED_ACCOUNTS.YAPE);
     assert.equal(fromArrayTransfer.amount_cents, 9000);
   });
+
+  it('6. aplica mapa exacto de celulares afiliados (892 -> Interbank, 707+Yape -> Yape, 707+Lemon -> Lemon Cash, 707+Plin/BBVA -> BBVA SUELDO) y montos enteros/decimales', () => {
+    // A. *** *** 892 + Plin desde Yape -> Transferencia Yape -> Interbank (monto entero S/ 1)
+    const yapeTo892 = parseOcrSharePayload({
+      source: 'ocr_share',
+      text: ['¡Yapeaste!', 'S/ 1', 'Daniel E Diaz C', '*** *** 892', 'Destino: Plin', 'N° de operación: 11002233']
+    });
+    assert.equal(yapeTo892.ok, true);
+    assert.equal(yapeTo892.kind, OPERATION_KINDS.TRANSFER);
+    assert.equal(yapeTo892.source_account_key, SUPPORTED_ACCOUNTS.YAPE);
+    assert.equal(yapeTo892.destination_account_key, SUPPORTED_ACCOUNTS.INTERBANK);
+    assert.equal(yapeTo892.amount_cents, 100);
+
+    // B. ... ... 707 - Yape desde Interbank -> Transferencia Interbank -> Yape (monto S/ 12 entero)
+    const ibkTo707Yape = parseOcrSharePayload({
+      source: 'ocr_share',
+      text: ['Interbank', '¡Pago exitoso!', 'S/ 12', 'Daniel Elías Díaz Chunga', '... ... 707 - Yape']
+    });
+    assert.equal(ibkTo707Yape.ok, true);
+    assert.equal(ibkTo707Yape.kind, OPERATION_KINDS.TRANSFER);
+    assert.equal(ibkTo707Yape.source_account_key, SUPPORTED_ACCOUNTS.INTERBANK);
+    assert.equal(ibkTo707Yape.destination_account_key, SUPPORTED_ACCOUNTS.YAPE);
+    assert.equal(ibkTo707Yape.amount_cents, 1200);
+
+    // C. *** *** 707 + Lemon desde BBVA -> Transferencia BBVA SUELDO -> Lemon Cash (monto S/ 34,50 con coma)
+    const bbvaTo707Lemon = parseOcrSharePayload({
+      source: 'ocr_share',
+      text: ['BBVA', 'Transferencia exitosa', 'S/ 34,50', 'Daniel Elias Diaz Chunga', '*** *** 707', 'Destino: Lemon']
+    });
+    assert.equal(bbvaTo707Lemon.ok, true);
+    assert.equal(bbvaTo707Lemon.kind, OPERATION_KINDS.TRANSFER);
+    assert.equal(bbvaTo707Lemon.source_account_key, SUPPORTED_ACCOUNTS.BBVA);
+    assert.equal(bbvaTo707Lemon.destination_account_key, SUPPORTED_ACCOUNTS.LEMON_CASH);
+    assert.equal(bbvaTo707Lemon.amount_cents, 3450);
+
+    // D. *** *** 707 + Plin (sin mencionar Yape ni Lemon en destino) desde Yape -> Transferencia Yape -> BBVA SUELDO (monto S/ 11.50)
+    const yapeTo707PlinBbva = parseOcrSharePayload({
+      source: 'ocr_share',
+      text: ['¡Yapeaste!', 'S/ 11.50', 'Daniel Diaz', '*** *** 707', 'Destino: Plin']
+    });
+    assert.equal(yapeTo707PlinBbva.ok, true);
+    assert.equal(yapeTo707PlinBbva.kind, OPERATION_KINDS.TRANSFER);
+    assert.equal(yapeTo707PlinBbva.source_account_key, SUPPORTED_ACCOUNTS.YAPE);
+    assert.equal(yapeTo707PlinBbva.destination_account_key, SUPPORTED_ACCOUNTS.BBVA);
+    assert.equal(yapeTo707PlinBbva.amount_cents, 1150);
+
+    // E. *** *** 707 + Plin desde Interbank -> Transferencia Interbank -> BBVA SUELDO (monto S/ 1.00)
+    const ibkTo707PlinBbva = parseOcrSharePayload({
+      source: 'ocr_share',
+      text: ['Interbank', 'Constancia Plin', 'S/ 1.00', 'Para: Daniel E Diaz C', '*** *** 707', 'Plin']
+    });
+    assert.equal(ibkTo707PlinBbva.ok, true);
+    assert.equal(ibkTo707PlinBbva.kind, OPERATION_KINDS.TRANSFER);
+    assert.equal(ibkTo707PlinBbva.source_account_key, SUPPORTED_ACCOUNTS.INTERBANK);
+    assert.equal(ibkTo707PlinBbva.destination_account_key, SUPPORTED_ACCOUNTS.BBVA);
+    assert.equal(ibkTo707PlinBbva.amount_cents, 100);
+
+    // F. Monto en miles entero (S/ 1,000) desde Lemon Cash hacia *** *** 892 -> Interbank
+    const lemonTo892Thousand = parseOcrSharePayload({
+      source: 'ocr_share',
+      text: ['Lemon', 'Envío exitoso', 'S/ 1,000', 'Daniel Elías Díaz Chunga', '*** *** 892', 'Interbank']
+    });
+    assert.equal(lemonTo892Thousand.ok, true);
+    assert.equal(lemonTo892Thousand.kind, OPERATION_KINDS.TRANSFER);
+    assert.equal(lemonTo892Thousand.source_account_key, SUPPORTED_ACCOUNTS.LEMON_CASH);
+    assert.equal(lemonTo892Thousand.destination_account_key, SUPPORTED_ACCOUNTS.INTERBANK);
+    assert.equal(lemonTo892Thousand.amount_cents, 100000);
+  });
 });
